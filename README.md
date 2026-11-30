@@ -11,7 +11,7 @@ for Cisco, Junos and Bash.
 Written in Rust with [egui](https://github.com/emilk/egui). Runs on Windows
 and Linux (macOS should work but isn't tested). MIT licensed.
 
-## Features (v0.4)
+## Features (v0.4.2)
 
 - Split view: edit Markdown on the left, live preview on the right (drag the divider;
   each side keeps at least 25% of the window)
@@ -25,6 +25,7 @@ and Linux (macOS should work but isn't tested). MIT licensed.
   Ctrl+Z undoes a toolbar change.
 - **Zoom** the whole window: Ctrl + (or Ctrl =), Ctrl -, Ctrl 0 to reset, or the View menu.
   Remembered between runs, along with the window size.
+- **Tables, task lists and strikethrough** in the preview
 - **Unsaved-changes warning** before New, Open, Edit colors, Quit or closing the window
 - **ⓘ About window** (top right): credits, version, Rust version, GitHub link,
   libraries and their licenses, keyboard shortcuts, and the MIT license
@@ -157,19 +158,42 @@ examples/welcome.md  shown at startup when no file is open
 
 ## Roadmap
 
-- **v0.2 (done):** toolbar, zoom, unsaved-changes warning, About
-- **v0.3 (done):** File · View · ⓘ layout, tabbed About, editor highlighting, Image button, app icon
-- **v0.4 (done):** renamed to Markdown CFG, ` ```bash ` blocks
-- **v0.4.1 (done):** window title updates right after opening a file; File > New puts
-  the cursor in the editor with a hint; status bar shows file names, not full paths
-  (hover it for the full path); corrected welcome-page examples
-- **v0.4.2 (done):** saving theme.toml applies colors immediately; old theme.toml files
-  are upgraded automatically; the start page is titled "Welcome"; color single words
-  (e.g. `shutdown = "#F44747"`)
-- **Next:** Python blocks (if wanted), recent files, light/dark themes, color picker screen
-- **v0.3:** tables, task lists, more code languages, highlighting in the editor pane
-- **v0.4:** click links between local `.md` files, outline panel, find & replace
-- **Later:** "publish check" for public IPs, `show` output blocks, export to HTML
+### Released
+
+| Version | What it added |
+|---|---|
+| **v0.1** | Split view editor + live preview, open/save, ` ```cisco ` and ` ```junos ` highlighting, editable colors |
+| **v0.2** | Formatting toolbar, zoom (remembered), unsaved-changes warning, About box |
+| **v0.3** | File · View · ⓘ layout, tabbed About (libraries, shortcuts, license), Markdown highlighting in the editor, Image button, app icon |
+| **v0.4** | Renamed to **Markdown CFG**, ` ```bash ` / `sh` / `shell` blocks, code lines scroll instead of wrapping |
+| **v0.4.1** | Title updates right after opening a file, cursor ready after File > New, file names (not full paths) in the status bar, corrected example configs |
+| **v0.4.2** | Saving `theme.toml` applies colors at once, old color files upgrade themselves, color single words (e.g. `shutdown = "#F44747"`), "Welcome" title on the start page |
+
+Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
+
+### Planned
+
+**Next (v0.5): everyday comfort**
+- Recent files list (File > Open Recent)
+- Color settings screen with a color picker, instead of editing `theme.toml` by hand
+- Light theme, plus a light/dark switch in the View menu
+- Find (Ctrl+F) and find & replace
+
+**v0.6: network-engineer tools**
+- **Publish check:** flag public IP addresses in the open document, and offer to convert
+  public IPv6 to `2001:db8::/32` documentation addresses before sharing
+- ` ```show ` blocks for command output (`show ip int brief`, `show interfaces`...)
+- Toolbar button for a table template (port / VLAN / status)
+
+**v0.7: bigger documents**
+- Outline panel built from the headings, click to jump
+- Click a link to another local `.md` file to open it
+- Preview scrolls along with the editor
+
+**Later / maybe**
+- ` ```python ` blocks
+- Export to HTML (and PDF)
+- Release downloads on GitHub (Windows `.exe` and Linux build)
 
 ## Note on example addresses
 

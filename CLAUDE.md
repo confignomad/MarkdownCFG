@@ -49,20 +49,14 @@ Ron builds from Sublime Text (Cargo build system, Ctrl+B).
 
 ## Roadmap
 
-- v0.1: split view, open/save, cisco/junos highlighting, editable colors
-- v0.2: toolbar, zoom, unsaved-changes prompt, About menu
-- v0.4.2: saving theme.toml applies colors; old theme.toml auto-upgraded (header +
-  missing keys, user values kept); start page titled "Welcome"; any non-category
-  name under [code] (or in an optional [words] section) colors that exact word;
-  invalid hex values are reported in the status bar
-- v0.4.1: title/focus fixes, empty-document hints, no full paths in the status
-  bar (keeps usernames out of screenshots), corrected welcome examples
-- v0.4: renamed to Markdown CFG; bash/sh/shell blocks (own highlighter in
-  `src/bash.rs`; syntect measured at +1.5-1.8 MB and ~70x slower, so we write
-  small highlighters per language instead)
-- v0.3: File · View menu + ⓘ tabbed About (no Help menu, by Ron's choice),
-  editor Markdown highlighting, Image button, app icon, divider 25-75%,
-  solid always-visible scroll bars, min window 800x500 (window stays resizable)
-- Next: Python blocks (maybe), recent files, light/dark themes, color picker screen, tables and
-  task lists, more code languages, links between local .md files, outline
-  panel, find and replace, "publish check" for public IPs
+The README's Roadmap section is the source of truth (Released table + Planned list);
+keep it updated with each release.
+
+- Released: v0.1 → v0.4.2 (see README). v0.4.2 = word colors, theme auto-upgrade,
+  title/focus fixes, corrected examples.
+- Already works via egui_commonmark: tables, task lists, strikethrough.
+- Next (v0.5): recent files, color picker screen, light theme, find/replace.
+- v0.6: publish check (public IPs → flag, IPv6 → 2001:db8::/32), ```show blocks,
+  table template button.
+- v0.7: outline panel, links between local .md files, scroll sync.
+- Later: python blocks, HTML/PDF export, GitHub release downloads.
