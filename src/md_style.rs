@@ -217,7 +217,7 @@ mod tests {
         style(text).into_iter().map(|(r, s)| (&text[r], s)).collect()
     }
 
-    fn style_of<'a>(text: &'a str, piece: &str) -> Style {
+    fn style_of(text: &str, piece: &str) -> Style {
         pieces(text).into_iter().find(|(t, _)| *t == piece).unwrap_or_else(|| panic!("{piece:?} not found")).1
     }
 

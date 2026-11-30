@@ -24,11 +24,13 @@ pub fn wrap(text: &str, sel: Range<usize>, prefix: &str, suffix: &str, placehold
     let (start, end) = (sel.start, sel.end);
 
     // Toggle off: the markers sit right outside the selection.
-    if start >= prefix.len()
-        && text[..start].ends_with(prefix)
-        && text[end..].starts_with(suffix)
-        && start != end
-    {
+    // Count the marker characters on each side first, so Italic (`*`)
+    // doesn't eat one star of a **bold** word:
+    //   *x*     1 star  -> italic: remove
+    //   **x**   2 stars -> bold, not italic: leave it (Italic adds *)
+    //   ***x*** 3 stars -> bold + italic: either button removes its part
+    let run = marker_run(text, start, end, prefix);
+    if start != end && (run == prefix.len() || run == 3) {
         let mut out = String::with_capacity(text.len());
         out.push_str(&text[..start - prefix.len()]);
         out.push_str(&text[start..end]);
@@ -41,6 +43,19 @@ pub fn wrap(text: &str, sel: Range<usize>, prefix: &str, suffix: &str, placehold
     let out = format!("{}{prefix}{inner}{suffix}{}", &text[..start], &text[end..]);
     let inner_start = start + prefix.len();
     Edit { text: out, selection: inner_start..inner_start + inner.len() }
+}
+
+/// How many marker characters (e.g. `*`) sit right outside the selection:
+/// the smaller of the count before `start` and the count after `end`.
+/// `prefix` and `suffix` are always the same in our buttons, so we only
+/// need one marker character.
+fn marker_run(text: &str, start: usize, end: usize, prefix: &str) -> usize {
+    let Some(mark) = prefix.chars().next() else {
+        return 0;
+    };
+    let before = text[..start].chars().rev().take_while(|&c| c == mark).count();
+    let after = text[end..].chars().take_while(|&c| c == mark).count();
+    before.min(after)
 }
 
 /// Make the current line a heading of `level` (1-3), or normal text (0).
@@ -103,7 +118,13 @@ pub fn fence(text: &str, sel: Range<usize>, tag: &str) -> Edit {
     Edit { text: out, selection: body_start..body_start + body.len() }
 }
 
-/// Put "- " in front of every line in the selection (bullet list).
+/// Bullet list button, for every line in the selection:
+/// - If every (non-blank) line is already a bullet, remove the bullets
+///   (so the button toggles, like Bold).
+/// - Otherwise make them all "- " bullets: plain lines get "- ",
+///   numbered lines ("1. ") become "- ", existing bullets stay as they are.
+///
+/// Blank lines are left blank, and indentation is kept (nested lists).
 pub fn bullets(text: &str, sel: Range<usize>) -> Edit {
     let line_start = text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
     let block_end = if sel.end > sel.start && text[..sel.end].ends_with('\n') {
@@ -111,14 +132,59 @@ pub fn bullets(text: &str, sel: Range<usize>) -> Edit {
     } else {
         text[sel.end..].find('\n').map_or(text.len(), |i| sel.end + i)
     };
-    let block: String = text[line_start..block_end]
-        .split('\n')
-        .map(|line| if line.starts_with("- ") { line.to_string() } else { format!("- {line}") })
+    let lines: Vec<&str> = text[line_start..block_end].split('\n').collect();
+
+    // Toggle off only if there's at least one bullet and no plain lines.
+    let has_text = lines.iter().any(|l| !l.trim().is_empty());
+    let all_bullets = has_text && lines.iter().all(|l| l.trim().is_empty() || bullet_len(l) > 0);
+
+    let block: String = lines
+        .iter()
+        .map(|line| {
+            if line.trim().is_empty() {
+                // Cursor on an empty line: start a new bullet there.
+                // Blank lines between items are left alone.
+                return if has_text { line.to_string() } else { format!("{line}- ") };
+            }
+            // Split "   - text" into indent "   " and "- text".
+            let body = line.trim_start();
+            let indent = &line[..line.len() - body.len()];
+            if all_bullets {
+                format!("{indent}{}", &body[bullet_len(body)..])
+            } else if bullet_len(body) > 0 {
+                line.to_string()
+            } else {
+                format!("{indent}- {}", &body[number_len(body)..])
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let out = format!("{}{block}{}", &text[..line_start], &text[block_end..]);
     let end = line_start + block.len();
     Edit { text: out, selection: end..end }
+}
+
+/// Length of a bullet marker ("- ", "* " or "+ ") at the start of the
+/// line, after any indentation. 0 if the line isn't a bullet.
+fn bullet_len(line: &str) -> usize {
+    let body = line.trim_start();
+    let indent = line.len() - body.len();
+    if body.starts_with("- ") || body.starts_with("* ") || body.starts_with("+ ") {
+        indent + 2
+    } else {
+        0
+    }
+}
+
+/// Length of a number marker ("1. " or "12) ") at the start of `body`.
+/// 0 if it doesn't start with one.
+fn number_len(body: &str) -> usize {
+    let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits > 0 && (body[digits..].starts_with(". ") || body[digits..].starts_with(") ")) {
+        digits + 2
+    } else {
+        0
+    }
 }
 
 /// Turn the selection into a link: [selection](url), with "url" selected
@@ -181,6 +247,19 @@ mod tests {
     }
 
     #[test]
+    fn italic_and_bold_dont_mix_up() {
+        let italic = |t: &str, s| wrap(t, s, "*", "*", "italic");
+        let bold = |t: &str, s| wrap(t, s, "**", "**", "bold");
+        // Italic on a bold word adds italic instead of breaking the bold.
+        assert_eq!(run("**[hi]**", italic), "***[hi]***");
+        // Bold + italic: each button removes only its own markers.
+        assert_eq!(run("***[hi]***", italic), "**[hi]**");
+        assert_eq!(run("***[hi]***", bold), "*[hi]*");
+        // Plain italic still toggles off.
+        assert_eq!(run("*[hi]*", italic), "[hi]");
+    }
+
+    #[test]
     fn headings() {
         assert_eq!(run("intro\nTi[]tle\n", |t, s| heading(t, s, 2)), "intro\n## Ti[]tle\n");
         assert_eq!(run("## Ti[]tle", |t, s| heading(t, s, 1)), "# Ti[]tle");
@@ -209,7 +288,15 @@ mod tests {
     #[test]
     fn bullet_lines() {
         assert_eq!(run("[one\ntwo]\nthree", bullets), "- one\n- two[]\nthree");
-        assert_eq!(run("- a[]", bullets), "- a[]");
+        // All bullets already: the button removes them (toggle).
+        assert_eq!(run("- a[]", bullets), "a[]");
+        assert_eq!(run("[- one\n* two]", bullets), "one\ntwo[]");
+        // Blank lines stay blank; a mix of plain and bullet lines all become bullets.
+        assert_eq!(run("[one\n\n- two]", bullets), "- one\n\n- two[]");
+        // Numbered lines become bullets; indentation (nesting) is kept.
+        assert_eq!(run("[1. one\n  2) two]", bullets), "- one\n  - two[]");
+        // Empty line: start a new bullet with the cursor after it.
+        assert_eq!(run("a\n[]", bullets), "a\n- []");
     }
 
     #[test]

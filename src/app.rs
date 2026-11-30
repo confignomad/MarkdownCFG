@@ -29,6 +29,7 @@ pub struct MdReader {
     text: String,              // the Markdown being edited
     path: Option<PathBuf>,     // the file it came from (None = not saved yet)
     dirty: bool,               // unsaved changes?
+    crlf: bool,                // file had Windows \r\n line endings (kept on save)
     theme: Theme,              // highlight colors from theme.toml
     cache: CommonMarkCache,    // the Markdown renderer's scratch space
     status: String,            // message in the bottom bar
@@ -40,6 +41,8 @@ pub struct MdReader {
     // Undo for toolbar edits: (text before, text after) for each edit.
     // egui's own undo handles typing; this handles button changes.
     format_undo: Vec<(String, String)>,
+    // Redo for toolbar edits: undone (before, after) pairs, newest last.
+    format_redo: Vec<(String, String)>,
     last_title: String,        // so we only update the title when it changes
     refocus: u8,               // frames left to pull focus back to the editor
     refocus_selection: Option<egui::text_selection::CCursorRange>, // ...with this selection
@@ -66,6 +69,7 @@ impl MdReader {
             text: WELCOME.to_string(),
             path: None,
             dirty: false,
+            crlf: false,
             theme,
             cache: CommonMarkCache::default(),
             status,
@@ -75,6 +79,7 @@ impl MdReader {
             look: editor::EditorLook::default(),
             mono: cc.storage.and_then(|s| eframe::get_value(s, "mono")).unwrap_or(false),
             format_undo: Vec::new(),
+            format_redo: Vec::new(),
             last_title: String::new(),
             refocus: 0,
             refocus_selection: None,
@@ -117,21 +122,26 @@ impl MdReader {
     fn new_file(&mut self) {
         self.text.clear();
         self.path = None;
+        self.crlf = false; // new files use plain \n (every editor reads it)
         self.dirty = false;
         self.status = "New file".into();
         self.format_undo.clear();
+        self.format_redo.clear();
         editor::reset(&self.ctx);
         self.focus_editor_at_top();
     }
 
     fn open_path(&mut self, path: PathBuf) {
         match file_ops::read(&path) {
-            Ok(text) => {
+            // `(text, crlf)` unpacks the pair read() returns.
+            Ok((text, crlf)) => {
                 self.text = text;
+                self.crlf = crlf;
                 self.status = format!("Opened {}", file_ops::name(&path));
                 self.path = Some(path);
                 self.dirty = false;
                 self.format_undo.clear();
+                self.format_redo.clear();
                 editor::reset(&self.ctx); // don't let Ctrl+Z undo into the old file
                 self.focus_editor_at_top();
             }
@@ -165,7 +175,7 @@ impl MdReader {
     }
 
     fn save_to(&mut self, path: PathBuf) {
-        match file_ops::write(&path, &self.text) {
+        match file_ops::write(&path, &self.text, self.crlf) {
             Ok(()) => {
                 self.status = format!("Saved {}", file_ops::name(&path));
                 // Saving the colors file applies the new colors right away.
@@ -212,6 +222,8 @@ impl MdReader {
         self.refocus = 2;
         if self.text != before {
             self.format_undo.push((before, self.text.clone()));
+            // A new edit starts a new history branch: old redos no longer apply.
+            self.format_redo.clear();
             self.dirty = true;
         }
     }
@@ -226,8 +238,28 @@ impl MdReader {
         if !is_ours {
             return false;
         }
-        let (before, _) = self.format_undo.pop().unwrap_or_default();
-        self.text = before;
+        let (before, after) = self.format_undo.pop().unwrap_or_default();
+        self.text = before.clone();
+        // Keep it so Ctrl+Y can put the toolbar edit back.
+        self.format_redo.push((before, after));
+        self.dirty = true;
+        editor::reset(&self.ctx);
+        true
+    }
+
+    /// Ctrl+Y (or Ctrl+Shift+Z) right after undoing a toolbar edit: redo it.
+    /// Returns false if there's nothing of ours to redo (e.g. you typed
+    /// since), so egui's normal redo handles the key instead.
+    fn redo_format(&mut self) -> bool {
+        // Same check as undo: only if the text is exactly what the undo left.
+        let is_ours = matches!(self.format_redo.last(), Some((before, _)) if *before == self.text);
+        if !is_ours {
+            return false;
+        }
+        let (before, after) = self.format_redo.pop().unwrap_or_default();
+        self.text = after.clone();
+        // Back on the undo list, so Ctrl+Z can undo it again.
+        self.format_undo.push((before, after));
         self.dirty = true;
         editor::reset(&self.ctx);
         true
@@ -284,6 +316,16 @@ impl MdReader {
         if ctrl_z && self.undo_format() {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
         }
+
+        // Ctrl+Y or Ctrl+Shift+Z: same idea for redo.
+        let ctrl_y = ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Y));
+        let ctrl_shift_z = ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::Z));
+        if (ctrl_y || ctrl_shift_z) && self.redo_format() {
+            ctx.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND, Key::Y);
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+            });
+        }
     }
 
     /// The "Save changes?" box, shown while an action is waiting.
@@ -325,7 +367,10 @@ impl MdReader {
                 }
             }
             Some("discard") => {
-                self.dirty = false;
+                // Don't clear `dirty` here: if the Open dialog is then
+                // cancelled, the edits are still on screen and must still
+                // count as unsaved. Each action clears it itself once it
+                // really replaces the text (and Quit uses allow_close).
                 if let Some(action) = self.pending.take() {
                     self.perform(action);
                 }

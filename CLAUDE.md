@@ -52,8 +52,11 @@ Ron builds from Sublime Text (Cargo build system, Ctrl+B).
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.4.2 (see README). v0.4.2 = word colors, theme auto-upgrade,
-  title/focus fixes, corrected examples.
+- Released: v0.1 → v0.4.3 (see README). v0.4.3 = bug fixes (dirty flag after
+  "Don't save", italic vs bold toggle, toolbar redo, bullet toggle, CRLF files).
+- Known limitation: the preview splits the document at cisco/junos/bash fences, so
+  an indented fence inside a list item breaks the list and reference links don't
+  resolve across a block. egui_commonmark 0.26 has no code-block hook; fix later.
 - Already works via egui_commonmark: tables, task lists, strikethrough.
 - Next (v0.5): recent files, color picker screen, light theme, find/replace.
 - v0.6: publish check (public IPs → flag, IPv6 → 2001:db8::/32), ```show blocks,

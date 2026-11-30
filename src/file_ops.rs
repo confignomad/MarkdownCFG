@@ -62,12 +62,31 @@ pub fn name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-pub fn read(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("Couldn't open {}: {e}", name(path)))
+/// Read a file. Returns the text with plain "\n" line endings, plus
+/// whether the file used Windows "\r\n" endings (so Save can put them back).
+///
+/// Why: the editor, toolbar and highlighters all look for "\n". A stray
+/// "\r" at the end of every line would throw them off, e.g. a "```" fence
+/// wouldn't be seen as closing.
+pub fn read(path: &Path) -> Result<(String, bool), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Couldn't open {}: {e}", name(path)))?;
+    Ok(to_lf(text))
 }
 
-pub fn write(path: &Path, text: &str) -> Result<(), String> {
-    std::fs::write(path, text).map_err(|e| format!("Couldn't save {}: {e}", name(path)))
+/// Write a file. `crlf`: use Windows "\r\n" line endings (the file had them
+/// when it was opened), otherwise plain "\n".
+pub fn write(path: &Path, text: &str, crlf: bool) -> Result<(), String> {
+    let out = if crlf { text.replace('\n', "\r\n") } else { text.to_string() };
+    std::fs::write(path, out).map_err(|e| format!("Couldn't save {}: {e}", name(path)))
+}
+
+/// "\r\n" -> "\n". Returns the new text and whether any "\r\n" was found.
+fn to_lf(text: String) -> (String, bool) {
+    if text.contains("\r\n") {
+        (text.replace("\r\n", "\n"), true)
+    } else {
+        (text, false) // nothing to change: no copy needed
+    }
 }
 
 /// The folder a file is in, written as a file:// prefix, so images
@@ -90,5 +109,28 @@ mod tests {
         assert_eq!(image_link(Path::new("/tmp/x.png"), Some(doc)), "file:///tmp/x.png");
         assert_eq!(image_link(Path::new("/tmp/x.png"), None), "file:///tmp/x.png");
         assert_eq!(image_link(Path::new("/home/ron/notes/rack photo.png"), Some(doc)), "<rack photo.png>");
+    }
+
+    #[test]
+    fn line_endings() {
+        assert_eq!(to_lf("a\r\nb\r\n".into()), ("a\nb\n".to_string(), true));
+        assert_eq!(to_lf("a\nb\n".into()), ("a\nb\n".to_string(), false));
+    }
+
+    #[test]
+    fn crlf_round_trip() {
+        // Open a Windows-style file, save it, and get the same bytes back.
+        let dir = std::env::temp_dir().join(format!("mdcfg-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("crlf.md");
+        let original = "# Title\r\n\r\n```cisco\r\nhostname R1\r\n```\r\n";
+        std::fs::write(&file, original).unwrap();
+
+        let (text, crlf) = read(&file).unwrap();
+        assert!(crlf && !text.contains('\r'));
+        write(&file, &text, crlf).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

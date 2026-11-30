@@ -11,7 +11,7 @@ for Cisco, Junos and Bash.
 Written in Rust with [egui](https://github.com/emilk/egui). Runs on Windows
 and Linux (macOS should work but isn't tested). MIT licensed.
 
-## Features (v0.4.2)
+## Features (v0.4.3)
 
 - Split view: edit Markdown on the left, live preview on the right (drag the divider;
   each side keeps at least 25% of the window)
@@ -22,7 +22,8 @@ and Linux (macOS should work but isn't tested). MIT licensed.
   **```** code fence (cisco / junos / plain), **—** horizontal line, **• List**, **Link**,
   **Image** (pick a file; saved as a relative path when it's in the same folder tree as your .md).
   Select text first to format it, or click with nothing selected to insert a placeholder.
-  Ctrl+Z undoes a toolbar change.
+  Bold, Italic and List toggle: click again to remove them. Ctrl+Z undoes a toolbar
+  change, Ctrl+Y redoes it.
 - **Zoom** the whole window: Ctrl + (or Ctrl =), Ctrl -, Ctrl 0 to reset, or the View menu.
   Remembered between runs, along with the window size.
 - **Tables, task lists and strikethrough** in the preview
@@ -37,6 +38,7 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 - Copy button on each config block (copies just the config)
 - Highlight colors you can edit in `theme.toml`
 - Open / Save / Save As (Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+N)
+- Keeps each file's line endings: Windows (CRLF) files stay CRLF when saved
 
 ### Keyboard shortcuts
 
@@ -168,6 +170,7 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.4** | Renamed to **Markdown CFG**, ` ```bash ` / `sh` / `shell` blocks, code lines scroll instead of wrapping |
 | **v0.4.1** | Title updates right after opening a file, cursor ready after File > New, file names (not full paths) in the status bar, corrected example configs |
 | **v0.4.2** | Saving `theme.toml` applies colors at once, old color files upgrade themselves, color single words (e.g. `shutdown = "#F44747"`), "Welcome" title on the start page |
+| **v0.4.3** | Bug fixes: "Don't save" + a cancelled Open keeps the unsaved warning, Italic no longer breaks **bold**, Ctrl+Y redoes toolbar edits, List button toggles and skips blank lines, Windows (CRLF) files open and save cleanly |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
