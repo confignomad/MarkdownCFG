@@ -177,9 +177,10 @@ fn mark_colors(dark: bool) -> (Color32, Color32) {
     }
 }
 
-/// The editor's own background color.
+/// The editor's own background color. Light: a soft off-white, not pure
+/// white (see theme::LIGHT_EDITOR).
 fn editor_background(dark: bool) -> Color32 {
-    if dark { Color32::from_gray(32) } else { Color32::WHITE }
+    if dark { Color32::from_gray(32) } else { crate::theme::LIGHT_EDITOR }
 }
 
 /// Font sizes. Prose uses a normal reading font unless `mono` is on;
@@ -191,7 +192,8 @@ const LINE_SPACING: f32 = 1.4; // line height = font size x this
 fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob {
     let mut job = LayoutJob::default();
     let (mark_bg, current_bg) = mark_colors(theme.dark);
-    let code_bg = if theme.dark { Color32::from_gray(50) } else { Color32::from_gray(234) };
+    // `inline code` background: a shade darker than the editor.
+    let code_bg = if theme.dark { Color32::from_gray(50) } else { Color32::from_rgb(0xDC, 0xDD, 0xD8) };
     let mut m = 0; // index of the next search match that could apply
 
     for (range, style) in md_style::style(text) {

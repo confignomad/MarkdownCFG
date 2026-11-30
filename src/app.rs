@@ -68,6 +68,9 @@ impl MdReader {
         // (all_styles_mut: for both the dark and the light theme.)
         cc.egui_ctx.all_styles_mut(|style| style.spacing.scroll = egui::style::ScrollStyle::solid());
 
+        // Light theme: soft grays instead of egui's near-white (easier on the eyes).
+        cc.egui_ctx.set_visuals_of(egui::Theme::Light, crate::theme::soft_light_visuals());
+
         // Restore the zoom level from last time, if there is one.
         // and_then: "if there is storage, try to read 'zoom' from it".
         if let Some(zoom) = cc.storage.and_then(|s| eframe::get_value::<f32>(s, "zoom")) {
@@ -682,7 +685,13 @@ impl eframe::App for MdReader {
         }
 
         // --- menu bar: File · Edit · View ... ⓘ ---
-        egui::Panel::top("menu").show(ui, |ui| {
+        // In the light theme the menu row gets its own darker band, so it
+        // stands apart from the toolbar below it. (Dark theme: egui's default.)
+        let mut menu_frame = egui::Frame::side_top_panel(&ctx.global_style());
+        if !self.theme.dark {
+            menu_frame = menu_frame.fill(crate::theme::LIGHT_MENU_BAR);
+        }
+        egui::Panel::top("menu").frame(menu_frame).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| self.file_menu(ui));
                 ui.menu_button("Edit", |ui| self.edit_menu(ui));

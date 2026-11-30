@@ -57,13 +57,15 @@ Ron builds from Sublime Text (Cargo build system, Ctrl+B).
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.5.0 (see README). v0.5.0 = find/replace, light theme,
-  color picker, recent files, numbered-list button, Edit menu.
+- Released: v0.1 → v0.5.1 (see README). v0.5.0 = find/replace, light theme,
+  color picker, recent files, numbered-list button, Edit menu. v0.5.1 = softer
+  light theme, darker buttons and menu row (shades are constants in theme.rs).
 - Known limitation: the preview splits the document at cisco/junos/bash fences, so
   an indented fence inside a list item breaks the list and reference links don't
   resolve across a block. egui_commonmark 0.26 has no code-block hook; fix later.
 - Already works via egui_commonmark: tables, task lists, strikethrough.
 - Next (v0.6): publish check (public IPs → flag, IPv6 → 2001:db8::/32), ```show blocks,
   table template button.
-- v0.7: outline panel, links between local .md files, scroll sync.
+- v0.7: outline panel, links between local .md files, scroll sync, speed for long
+  files, and the preview-splitting limitation above.
 - Later: python blocks, HTML/PDF export, GitHub release downloads.

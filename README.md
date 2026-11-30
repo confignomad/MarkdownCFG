@@ -11,7 +11,7 @@ for Cisco, Junos and Bash.
 Written in Rust with [egui](https://github.com/emilk/egui). Runs on Windows
 and Linux (macOS should work but isn't tested). MIT licensed.
 
-## Features (v0.5.0)
+## Features (v0.5.1)
 
 - Split view: edit Markdown on the left, live preview on the right (drag the divider;
   each side keeps at least 25% of the window)
@@ -109,7 +109,7 @@ string = "#CE9178"
 flag = "#D7BA7D"
 
 [code_light]
-background = "#F6F8FA"
+background = "#DCDDD8"
 text = "#24292F"
 # ... the same 13 names
 ```
@@ -200,6 +200,7 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.4.2** | Saving `theme.toml` applies colors at once, old color files upgrade themselves, color single words (e.g. `shutdown = "#F44747"`), "Welcome" title on the start page |
 | **v0.4.3** | Bug fixes: "Don't save" + a cancelled Open keeps the unsaved warning, Italic no longer breaks **bold**, Ctrl+Y redoes toolbar edits, List button toggles and skips blank lines, Windows (CRLF) files open and save cleanly |
 | **v0.5.0** | Find & replace (Ctrl+F / Ctrl+H), light theme with a Dark / Light / Follow system switch, color picker (View > Colors...), File > Open Recent, numbered-list button, Edit menu |
+| **v0.5.1** | Softer light theme (gray "paper" tones instead of near-white), darker toolbar buttons with dark labels, darker File · Edit · View row. Older `theme.toml` files get the new light code-block background automatically |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
@@ -215,6 +216,9 @@ Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~str
 - Outline panel built from the headings, click to jump
 - Click a link to another local `.md` file to open it
 - Preview scrolls along with the editor
+- Faster editing and preview for long files (only redo the work for what changed)
+- Fix: a cisco/junos/bash block indented inside a list item breaks the list in the
+  preview, and `[text][ref]` links don't work across a code block
 
 **Later / maybe**
 - ` ```python ` blocks

@@ -124,10 +124,11 @@ pub fn info_button(ui: &mut egui::Ui) -> egui::Response {
     let size = egui::vec2(22.0, 22.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     // Brighter when the mouse is over it, like other buttons.
+    // Same colors as button labels, so it matches File / Edit / View.
     let color = if response.hovered() {
-        ui.visuals().strong_text_color()
+        ui.visuals().widgets.hovered.fg_stroke.color
     } else {
-        ui.visuals().text_color()
+        ui.visuals().widgets.inactive.fg_stroke.color
     };
     let painter = ui.painter();
     painter.circle_stroke(rect.center(), 8.0, egui::Stroke::new(1.5, color));

@@ -7,10 +7,58 @@
 //! or edit the file by hand (View > Edit theme.toml).
 
 use crate::highlight::Kind;
-use eframe::egui::Color32;
+use eframe::egui::{Color32, Stroke};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+// ---------------------------------------------------------------------
+// The light theme's background shades. egui's own light theme is almost
+// pure white (too bright to stare at all day), so we use soft grays,
+// each layer a little darker than the one in front of it:
+//   editor (where you type)  >  panels (preview, menus)  >  code blocks
+// ---------------------------------------------------------------------
+
+/// Panels: the preview, menu bar, toolbar, status bar and windows.
+pub const LIGHT_PANEL: Color32 = Color32::from_rgb(0xE6, 0xE6, 0xE2);
+/// The editor and text boxes: a bit lighter than the panels around them.
+pub const LIGHT_EDITOR: Color32 = Color32::from_rgb(0xEE, 0xEE, 0xEA);
+/// The File · Edit · View row: a darker band, so it stands apart from the toolbar.
+pub const LIGHT_MENU_BAR: Color32 = Color32::from_rgb(0xD0, 0xD0, 0xCA);
+/// Buttons: clearly darker than the panel, with a visible edge,
+/// so the toolbar buttons stand out (and a darker shade on hover).
+const LIGHT_BUTTON: Color32 = Color32::from_rgb(0xCB, 0xCB, 0xC5);
+const LIGHT_BUTTON_HOVER: Color32 = Color32::from_rgb(0xBC, 0xBC, 0xB6);
+const LIGHT_BUTTON_EDGE: Color32 = Color32::from_rgb(0xA8, 0xA8, 0xA2);
+/// Button labels (B, I, <>, File, Edit...): near-black instead of egui's mid-gray.
+const LIGHT_BUTTON_TEXT: Color32 = Color32::from_gray(25);
+/// Code block background in the light theme (the [code_light] default).
+const LIGHT_CODE_BG: &str = "#DCDDD8";
+/// What v0.5.0 used for that, so upgrade() can swap it for the softer one.
+const LIGHT_CODE_BG_V050: &str = "#F6F8FA";
+
+/// egui's light theme with our softer backgrounds.
+pub fn soft_light_visuals() -> eframe::egui::Visuals {
+    let mut v = eframe::egui::Visuals::light();
+    v.panel_fill = LIGHT_PANEL;
+    v.window_fill = LIGHT_PANEL;
+    v.extreme_bg_color = LIGHT_EDITOR; // text boxes (find bar, hex fields)
+    v.code_bg_color = parse_hex(LIGHT_CODE_BG).unwrap_or(LIGHT_BUTTON); // `inline code` in the preview
+    v.widgets.noninteractive.bg_fill = LIGHT_PANEL;
+    v.widgets.noninteractive.weak_bg_fill = LIGHT_PANEL;
+    // Buttons: darker than the panel, with a thin edge and dark labels, so
+    // they clearly look clickable. `Stroke` = a line: (width, color).
+    for w in [&mut v.widgets.inactive, &mut v.widgets.open] {
+        w.bg_fill = LIGHT_BUTTON;
+        w.weak_bg_fill = LIGHT_BUTTON;
+        w.bg_stroke = Stroke::new(1.0, LIGHT_BUTTON_EDGE);
+        w.fg_stroke = Stroke::new(1.0, LIGHT_BUTTON_TEXT);
+    }
+    v.widgets.hovered.bg_fill = LIGHT_BUTTON_HOVER;
+    v.widgets.hovered.weak_bg_fill = LIGHT_BUTTON_HOVER;
+    v.widgets.hovered.fg_stroke = Stroke::new(1.5, Color32::BLACK);
+    v
+}
 
 /// One set of colors as they appear in theme.toml: "#RRGGBB" strings.
 ///
@@ -59,10 +107,10 @@ impl Default for CodeColors {
 
 impl CodeColors {
     /// The light set: darker colors that read well on a light background
-    /// (similar to GitHub's light theme).
+    /// (similar to GitHub's light theme), on a soft gray block background.
     pub fn light() -> Self {
         CodeColors {
-            background: "#F6F8FA".into(),
+            background: LIGHT_CODE_BG.into(),
             text: "#24292F".into(),
             comment: "#6E7781".into(),
             command: "#0550AE".into(),
@@ -243,7 +291,7 @@ impl Theme {
     }
 
     pub fn background(&self) -> Color32 {
-        let fallback = if self.dark { Color32::from_rgb(30, 30, 30) } else { Color32::from_rgb(246, 248, 250) };
+        let fallback = if self.dark { Color32::from_rgb(30, 30, 30) } else { LIGHT_BUTTON };
         parse_hex(&self.colors().background).unwrap_or(fallback)
     }
 }
@@ -326,6 +374,13 @@ fn upgrade(text: &str) -> Option<String> {
                 out = set_key(&out, section, name, &format!("\"{hex}\""));
             }
         }
+    }
+
+    // 3. v0.5.0's near-white light code background -> the softer one.
+    //    Only if it's still exactly the old default: a color you picked stays.
+    let light_bg = have.get("code_light").and_then(|s| s.get("background")).and_then(|v| v.as_str());
+    if light_bg.is_some_and(|bg| bg.eq_ignore_ascii_case(LIGHT_CODE_BG_V050)) {
+        out = set_key(&out, "code_light", "background", &format!("\"{LIGHT_CODE_BG}\""));
     }
 
     (out != text).then_some(out)
@@ -485,6 +540,18 @@ mod tests {
         assert!(new.starts_with(HEADER));
         assert!(new.contains("[code_light]"));
         assert_eq!(parse(&new).unwrap().code.deny, "#FF0000");
+    }
+
+    #[test]
+    fn softens_old_light_background() {
+        // v0.5.0's default is swapped for the softer one...
+        let old = format!("{HEADER}\n{}", toml::to_string_pretty(&Theme::default()).unwrap())
+            .replace(LIGHT_CODE_BG, LIGHT_CODE_BG_V050);
+        let new = upgrade(&old).unwrap();
+        assert_eq!(parse(&new).unwrap().code_light.background, LIGHT_CODE_BG);
+        // ...but a background you chose yourself is left alone.
+        let mine = old.replace(LIGHT_CODE_BG_V050, "#EEDDCC");
+        assert!(upgrade(&mine).is_none());
     }
 
     #[test]
