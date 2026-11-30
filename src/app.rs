@@ -5,10 +5,13 @@
 //! No callbacks to wire up - if a button was clicked, `clicked()` is
 //! true on that frame and we act on it right there.
 
+use crate::colors::{ColorsAction, ColorsWindow};
+use crate::find::{self, FindAction, FindBar};
 use crate::{about, editor, editor::Action, file_ops, preview, theme::Theme};
-use eframe::egui;
+use eframe::egui::{self, ThemePreference};
 use egui_commonmark::CommonMarkCache;
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 /// Shown when the app starts with no file, so you can see what it does.
 /// (Addresses are RFC 1918 private and 2001:db8::/32 documentation ranges.)
@@ -31,18 +34,25 @@ pub struct MdReader {
     dirty: bool,               // unsaved changes?
     crlf: bool,                // file had Windows \r\n line endings (kept on save)
     theme: Theme,              // highlight colors from theme.toml
+    theme_pref: ThemePreference, // View > Theme: Dark, Light or Follow system
     cache: CommonMarkCache,    // the Markdown renderer's scratch space
     status: String,            // message in the bottom bar
     pending: Option<Pending>,  // waiting on "Save changes?" answer
     allow_close: bool,         // true once it's OK to close the window
     about: about::AboutWindow, // the About window (opened with the ⓘ button)
+    colors: ColorsWindow,      // View > Colors... (color picker)
     look: editor::EditorLook,  // the editor's Markdown coloring (cached)
     mono: bool,                // View > Monospace editor font
+    recent: Vec<PathBuf>,      // File > Open Recent, newest first
     // Undo for toolbar edits: (text before, text after) for each edit.
-    // egui's own undo handles typing; this handles button changes.
+    // egui's own undo handles typing; this handles button changes
+    // (and Replace / Replace all).
     format_undo: Vec<(String, String)>,
     // Redo for toolbar edits: undone (before, after) pairs, newest last.
     format_redo: Vec<(String, String)>,
+    find: FindBar,             // the Find / Replace bar above the editor
+    marks: editor::Marks,      // search matches, and which one is selected
+    scroll_to: Option<Range<usize>>, // scroll the editor to this match (once)
     last_title: String,        // so we only update the title when it changes
     refocus: u8,               // frames left to pull focus back to the editor
     refocus_selection: Option<egui::text_selection::CCursorRange>, // ...with this selection
@@ -55,6 +65,7 @@ impl MdReader {
 
         // Solid scroll bars that take their own space, instead of egui's
         // default thin ones that float over the text and fade out.
+        // (all_styles_mut: for both the dark and the light theme.)
         cc.egui_ctx.all_styles_mut(|style| style.spacing.scroll = egui::style::ScrollStyle::solid());
 
         // Restore the zoom level from last time, if there is one.
@@ -62,6 +73,13 @@ impl MdReader {
         if let Some(zoom) = cc.storage.and_then(|s| eframe::get_value::<f32>(s, "zoom")) {
             cc.egui_ctx.set_zoom_factor(zoom);
         }
+
+        // Dark, Light or Follow system - dark unless you picked another one.
+        let theme_pref = cc
+            .storage
+            .and_then(|s| eframe::get_value::<String>(s, "theme"))
+            .map_or(ThemePreference::Dark, |name| pref_from_name(&name));
+        cc.egui_ctx.set_theme(theme_pref);
 
         let (theme, status) = Theme::load();
         let mut app = MdReader {
@@ -71,15 +89,21 @@ impl MdReader {
             dirty: false,
             crlf: false,
             theme,
+            theme_pref,
             cache: CommonMarkCache::default(),
             status,
             pending: None,
             allow_close: false,
             about: about::AboutWindow::default(),
+            colors: ColorsWindow::default(),
             look: editor::EditorLook::default(),
             mono: cc.storage.and_then(|s| eframe::get_value(s, "mono")).unwrap_or(false),
+            recent: cc.storage.and_then(|s| eframe::get_value(s, "recent")).unwrap_or_default(),
             format_undo: Vec::new(),
             format_redo: Vec::new(),
+            find: FindBar::default(),
+            marks: editor::Marks::default(),
+            scroll_to: None,
             last_title: String::new(),
             refocus: 0,
             refocus_selection: None,
@@ -138,6 +162,7 @@ impl MdReader {
                 self.text = text;
                 self.crlf = crlf;
                 self.status = format!("Opened {}", file_ops::name(&path));
+                self.remember(&path);
                 self.path = Some(path);
                 self.dirty = false;
                 self.format_undo.clear();
@@ -145,7 +170,22 @@ impl MdReader {
                 editor::reset(&self.ctx); // don't let Ctrl+Z undo into the old file
                 self.focus_editor_at_top();
             }
-            Err(e) => self.status = e,
+            Err(e) => {
+                self.status = e;
+                // A recent file that was moved or deleted: drop it from the list.
+                if !path.exists() {
+                    self.recent.retain(|p| !file_ops::same_path(p, &path));
+                    self.status = format!("{} no longer exists (removed from Open Recent)", file_ops::name(&path));
+                }
+            }
+        }
+    }
+
+    /// Add a file to File > Open Recent (but not the colors file).
+    fn remember(&mut self, path: &Path) {
+        let is_theme = Theme::path().is_some_and(|t| file_ops::same_path(&t, path));
+        if !is_theme {
+            file_ops::add_recent(&mut self.recent, path);
         }
     }
 
@@ -183,6 +223,7 @@ impl MdReader {
                     self.reload_colors();
                     self.status = "Saved theme.toml - colors applied".into();
                 }
+                self.remember(&path);
                 self.path = Some(path);
                 self.dirty = false;
             }
@@ -191,7 +232,8 @@ impl MdReader {
     }
 
     fn reload_colors(&mut self) {
-        let (theme, status) = Theme::load();
+        let (mut theme, status) = Theme::load();
+        theme.dark = self.theme.dark; // keep the current light/dark choice
         self.theme = theme;
         self.look.clear();
         self.status = status;
@@ -201,6 +243,35 @@ impl MdReader {
         match Theme::path() {
             Some(path) if path.exists() => self.request(Pending::OpenPath(path)),
             _ => self.status = "theme.toml not found next to MarkdownCFG".into(),
+        }
+    }
+
+    /// What the Colors window asked for.
+    fn colors_action(&mut self, action: ColorsAction) {
+        self.look.clear(); // the editor's config colors may have changed
+        match action {
+            ColorsAction::Changed | ColorsAction::Cancel => {}
+            ColorsAction::EditFile => self.edit_colors(),
+            ColorsAction::Save => match self.theme.save_colors() {
+                Ok(()) => {
+                    self.status = "Colors saved to theme.toml".into();
+                    // theme.toml open in the editor: show the new file, unless
+                    // it has unsaved edits (then saving it would undo the picker).
+                    let theme_path = Theme::path();
+                    let showing_theme = self.path.is_some() && self.path == theme_path;
+                    if let (true, Some(path)) = (showing_theme, theme_path) {
+                        if self.dirty {
+                            self.status = "Colors saved. theme.toml is open with unsaved edits: \
+                                           saving it will overwrite the new colors"
+                                .into();
+                        } else {
+                            self.open_path(path);
+                            self.status = "Colors saved to theme.toml".into();
+                        }
+                    }
+                }
+                Err(e) => self.status = e,
+            },
         }
     }
 
@@ -220,6 +291,11 @@ impl MdReader {
         // Ask for editor focus over the next 2 frames: a menu that just
         // closed can grab focus back for one frame.
         self.refocus = 2;
+        self.record_edit(before);
+    }
+
+    /// After a toolbar edit or a Replace: remember it for Ctrl+Z / Ctrl+Y.
+    fn record_edit(&mut self, before: String) {
         if self.text != before {
             self.format_undo.push((before, self.text.clone()));
             // A new edit starts a new history branch: old redos no longer apply.
@@ -265,6 +341,93 @@ impl MdReader {
         true
     }
 
+    // ----- find and replace --------------------------------------------
+
+    /// Ctrl+F (`replace` false) or Ctrl+H (true): open the find bar,
+    /// searching for the selected text if there is some.
+    fn open_find(&mut self, replace: bool) {
+        let selected = editor::selected_text(&self.ctx, &self.text);
+        self.find.open(replace, selected);
+        self.update_matches();
+        self.marks.current = find::first_from(&self.marks.ranges, editor::cursor_byte(&self.ctx, &self.text));
+        self.go_to_match();
+    }
+
+    /// Search the text again (it may have changed since last frame).
+    fn update_matches(&mut self) {
+        self.marks.ranges = if self.find.open {
+            find::find_all(&self.text, &self.find.query, self.find.match_case)
+        } else {
+            Vec::new()
+        };
+        // Keep the selected match valid if matches disappeared.
+        let count = self.marks.ranges.len();
+        self.marks.current = match self.marks.current {
+            _ if count == 0 => None,
+            Some(i) => Some(i.min(count - 1)),
+            None => None,
+        };
+    }
+
+    /// Select the current match in the editor and scroll to it.
+    fn go_to_match(&mut self) {
+        if let Some(range) = self.marks.current.and_then(|i| self.marks.ranges.get(i)).cloned() {
+            self.refocus_selection = Some(editor::select(&self.ctx, &self.text, range.clone()));
+            self.scroll_to = Some(range);
+        }
+    }
+
+    fn find_action(&mut self, action: FindAction) {
+        let count = self.marks.ranges.len();
+        match action {
+            FindAction::QueryChanged => {
+                // Start from where the cursor is, not the top of the file.
+                self.update_matches();
+                let cursor = editor::cursor_byte(&self.ctx, &self.text);
+                self.marks.current = find::first_from(&self.marks.ranges, cursor);
+                self.go_to_match();
+            }
+            FindAction::Next | FindAction::Prev if count > 0 => {
+                let forward = matches!(action, FindAction::Next);
+                self.marks.current = Some(match self.marks.current {
+                    // Wrap around at the ends.
+                    Some(i) if forward => (i + 1) % count,
+                    Some(i) => (i + count - 1) % count,
+                    None => 0,
+                });
+                self.go_to_match();
+            }
+            FindAction::Next | FindAction::Prev => {} // nothing found
+            FindAction::Replace => {
+                let Some(range) = self.marks.current.and_then(|i| self.marks.ranges.get(i)).cloned() else {
+                    return;
+                };
+                let before = self.text.clone();
+                self.text.replace_range(range.clone(), &self.find.replace);
+                self.record_edit(before);
+                // Carry on with the next match after the replaced text.
+                self.update_matches();
+                let after = range.start + self.find.replace.len();
+                self.marks.current = find::first_from(&self.marks.ranges, after);
+                self.go_to_match();
+            }
+            FindAction::ReplaceAll => {
+                let (text, n) = find::replace_all(&self.text, &self.find.query, &self.find.replace, self.find.match_case);
+                let before = std::mem::replace(&mut self.text, text);
+                self.record_edit(before);
+                self.status = format!("Replaced {n} (Ctrl+Z undoes it)");
+                self.update_matches();
+                self.marks.current = None;
+            }
+            FindAction::Close => {
+                self.find.open = false;
+                self.update_matches(); // clears the highlights
+                // Back to the editor, with the last match still selected.
+                self.refocus = 2;
+            }
+        }
+    }
+
     // ----- window bits -------------------------------------------------
 
     fn file_name(&self) -> String {
@@ -308,6 +471,20 @@ impl MdReader {
         }
         if pressed(ctrl(Key::I)) {
             self.format(Action::Italic);
+        }
+        if pressed(ctrl(Key::F)) {
+            self.open_find(false);
+        }
+        if pressed(ctrl(Key::H)) {
+            self.open_find(true);
+        }
+        // F3 / Shift+F3: next / previous match, while the find bar is open.
+        if self.find.open {
+            if pressed(KeyboardShortcut::new(Modifiers::SHIFT, Key::F3)) {
+                self.find_action(FindAction::Prev);
+            } else if pressed(KeyboardShortcut::new(Modifiers::NONE, Key::F3)) {
+                self.find_action(FindAction::Next);
+            }
         }
 
         // Ctrl+Z: only grab it if it's undoing a toolbar edit; otherwise
@@ -379,6 +556,106 @@ impl MdReader {
             None => {}
         }
     }
+
+    // ----- menus ---------------------------------------------------------
+
+    fn file_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.add(egui::Button::new("New").shortcut_text("Ctrl+N")).clicked() {
+            self.request(Pending::New);
+        }
+        if ui.add(egui::Button::new("Open...").shortcut_text("Ctrl+O")).clicked() {
+            self.request(Pending::Open);
+        }
+        ui.menu_button("Open Recent", |ui| {
+            if self.recent.is_empty() {
+                ui.weak("No recent files");
+            }
+            // Pick first, act after the loop: we can't change the list
+            // while we're still reading it.
+            let mut chosen = None;
+            for path in &self.recent {
+                // Name + folder in the menu; hover for the full path.
+                let item = ui.button(file_ops::recent_label(path)).on_hover_text(path.display().to_string());
+                if item.clicked() {
+                    chosen = Some(path.clone());
+                }
+            }
+            if !self.recent.is_empty() {
+                ui.separator();
+                if ui.button("Clear list").clicked() {
+                    self.recent.clear();
+                }
+            }
+            if let Some(path) = chosen {
+                self.request(Pending::OpenPath(path));
+            }
+        });
+        if ui.add(egui::Button::new("Save").shortcut_text("Ctrl+S")).clicked() {
+            self.save();
+        }
+        if ui.add(egui::Button::new("Save As...").shortcut_text("Ctrl+Shift+S")).clicked() {
+            self.save_as();
+        }
+        ui.separator();
+        if ui.button("Quit").clicked() {
+            self.request(Pending::Quit);
+        }
+    }
+
+    fn edit_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.add(egui::Button::new("Find...").shortcut_text("Ctrl+F")).clicked() {
+            self.open_find(false);
+        }
+        if ui.add(egui::Button::new("Replace...").shortcut_text("Ctrl+H")).clicked() {
+            self.open_find(true);
+        }
+    }
+
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        // Zoom In / Zoom Out / Reset Zoom, with their shortcuts.
+        egui::gui_zoom::zoom_menu_buttons(ui);
+        ui.separator();
+        ui.menu_button("Theme", |ui| {
+            for (pref, label) in [
+                (ThemePreference::Dark, "Dark"),
+                (ThemePreference::Light, "Light"),
+                (ThemePreference::System, "Follow system"),
+            ] {
+                if ui.radio(self.theme_pref == pref, label).clicked() {
+                    self.theme_pref = pref;
+                    ui.ctx().set_theme(pref);
+                }
+            }
+        });
+        ui.checkbox(&mut self.mono, "Monospace editor font");
+        ui.separator();
+        if ui.button("Colors...").on_hover_text("Pick the code block colors").clicked() {
+            self.colors.open(&self.theme);
+        }
+        if ui.button("Edit theme.toml").clicked() {
+            self.edit_colors();
+        }
+        if ui.button("Reload colors").clicked() {
+            self.reload_colors();
+        }
+    }
+}
+
+/// View > Theme is saved as a word, so the settings file stays readable.
+fn pref_name(pref: ThemePreference) -> &'static str {
+    match pref {
+        ThemePreference::Dark => "dark",
+        ThemePreference::Light => "light",
+        ThemePreference::System => "system",
+    }
+}
+
+fn pref_from_name(name: &str) -> ThemePreference {
+    match name {
+        "light" => ThemePreference::Light,
+        "system" => ThemePreference::System,
+        _ => ThemePreference::Dark,
+    }
 }
 
 /// `impl eframe::App for MdReader` = "MdReader is an eframe app".
@@ -388,6 +665,10 @@ impl eframe::App for MdReader {
         // The Context is egui's shared state (input, clipboard, window).
         // Cloning it is cheap - it's just another handle to the same thing.
         let ctx = ui.ctx().clone();
+
+        // Light or dark right now (with "Follow system" this can change
+        // while the app is running). The code colors follow it.
+        self.theme.dark = ctx.theme() == egui::Theme::Dark;
 
         // Closing the window with unsaved changes: stop and ask first.
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.allow_close {
@@ -400,40 +681,12 @@ impl eframe::App for MdReader {
             self.shortcuts(&ctx);
         }
 
-        // --- menu bar ---
+        // --- menu bar: File · Edit · View ... ⓘ ---
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.add(egui::Button::new("New").shortcut_text("Ctrl+N")).clicked() {
-                        self.request(Pending::New);
-                    }
-                    if ui.add(egui::Button::new("Open...").shortcut_text("Ctrl+O")).clicked() {
-                        self.request(Pending::Open);
-                    }
-                    if ui.add(egui::Button::new("Save").shortcut_text("Ctrl+S")).clicked() {
-                        self.save();
-                    }
-                    if ui.add(egui::Button::new("Save As...").shortcut_text("Ctrl+Shift+S")).clicked() {
-                        self.save_as();
-                    }
-                    ui.separator();
-                    if ui.button("Quit").clicked() {
-                        self.request(Pending::Quit);
-                    }
-                });
-                ui.menu_button("View", |ui| {
-                    // Zoom In / Zoom Out / Reset Zoom, with their shortcuts.
-                    egui::gui_zoom::zoom_menu_buttons(ui);
-                    ui.separator();
-                    ui.checkbox(&mut self.mono, "Monospace editor font");
-                    ui.separator();
-                    if ui.button("Edit colors (theme.toml)").clicked() {
-                        self.edit_colors();
-                    }
-                    if ui.button("Reload colors").clicked() {
-                        self.reload_colors();
-                    }
-                });
+                ui.menu_button("File", |ui| self.file_menu(ui));
+                ui.menu_button("Edit", |ui| self.edit_menu(ui));
+                ui.menu_button("View", |ui| self.view_menu(ui));
                 // ⓘ at the far right: one click opens the About window.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if about::info_button(ui).on_hover_text("About Markdown CFG").clicked() {
@@ -457,7 +710,10 @@ impl eframe::App for MdReader {
             });
         });
 
-        // --- left: toolbar + editor (drag the divider to resize) ---
+        // Search the text again: typing may have moved or removed matches.
+        self.update_matches();
+
+        // --- left: toolbar + find bar + editor (drag the divider to resize) ---
         // The divider can move between 25% and 75% of the window width,
         // so neither side can be squashed to nothing.
         let width = ctx.content_rect().width();
@@ -470,12 +726,27 @@ impl eframe::App for MdReader {
                     self.format(action);
                 }
                 ui.separator();
-                let refocus = if self.refocus > 0 { self.refocus_selection } else { None };
-                if editor::show(ui, &mut self.text, refocus, &mut self.look, &self.theme, self.mono) {
+                if self.find.open {
+                    let count = self.marks.ranges.len();
+                    if let Some(action) = self.find.show(ui, count, self.marks.current) {
+                        self.find_action(action);
+                    }
+                    ui.separator();
+                }
+                // The editor gets the keyboard back only when the find box
+                // doesn't want it.
+                let refocus = if self.refocus > 0 && !self.find.open { self.refocus_selection } else { None };
+                let view = editor::EditorView {
+                    theme: &self.theme,
+                    mono: self.mono,
+                    refocus,
+                    marks: &self.marks,
+                    scroll_to: self.scroll_to.take(), // only scroll once
+                };
+                if editor::show(ui, &mut self.text, &mut self.look, view) {
                     self.dirty = true;
                 }
                 self.refocus = self.refocus.saturating_sub(1);
-
             });
 
         // --- right: preview (takes the remaining space) ---
@@ -485,6 +756,9 @@ impl eframe::App for MdReader {
         });
 
         // --- dialogs (drawn last so they sit on top) ---
+        if let Some(action) = self.colors.show(&ctx, &mut self.theme) {
+            self.colors_action(action);
+        }
         self.about.show(&ctx);
         self.unsaved_prompt(&ctx);
 
@@ -498,11 +772,13 @@ impl eframe::App for MdReader {
         }
     }
 
-    /// Called by eframe when closing (and every so often): remember the zoom
-    /// and the editor font choice.
+    /// Called by eframe when closing (and every so often): remember the
+    /// zoom, editor font, theme and recent files.
     /// Window size and position are remembered automatically.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "zoom", &self.ctx.zoom_factor());
         eframe::set_value(storage, "mono", &self.mono);
+        eframe::set_value(storage, "theme", &pref_name(self.theme_pref));
+        eframe::set_value(storage, "recent", &self.recent);
     }
 }

@@ -118,14 +118,28 @@ pub fn fence(text: &str, sel: Range<usize>, tag: &str) -> Edit {
     Edit { text: out, selection: body_start..body_start + body.len() }
 }
 
-/// Bullet list button, for every line in the selection:
-/// - If every (non-blank) line is already a bullet, remove the bullets
-///   (so the button toggles, like Bold).
-/// - Otherwise make them all "- " bullets: plain lines get "- ",
-///   numbered lines ("1. ") become "- ", existing bullets stay as they are.
-///
-/// Blank lines are left blank, and indentation is kept (nested lists).
+/// Bullet list button ("- "). See `list` for how it works.
 pub fn bullets(text: &str, sel: Range<usize>) -> Edit {
+    list(text, sel, false)
+}
+
+/// Numbered list button ("1. ", "2. " ...). See `list` for how it works.
+pub fn numbers(text: &str, sel: Range<usize>) -> Edit {
+    list(text, sel, true)
+}
+
+/// Turn every line in the selection into a list item.
+/// `numbered`: true = "1. 2. 3.", false = "- " bullets.
+///
+/// - If every (non-blank) line is already that kind of list, remove the
+///   markers (so the button toggles, like Bold).
+/// - Otherwise convert them all: plain lines get a marker, and the other
+///   kind of list is switched over (bullets <-> numbers).
+/// - Numbers count up separately for each indent level, so nested lists
+///   (indented lines) start again at 1.
+///
+/// Blank lines are left blank, and indentation is kept.
+fn list(text: &str, sel: Range<usize>, numbered: bool) -> Edit {
     let line_start = text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
     let block_end = if sel.end > sel.start && text[..sel.end].ends_with('\n') {
         sel.end - 1 // selection ends at the start of a line: don't include it
@@ -134,28 +148,60 @@ pub fn bullets(text: &str, sel: Range<usize>) -> Edit {
     };
     let lines: Vec<&str> = text[line_start..block_end].split('\n').collect();
 
-    // Toggle off only if there's at least one bullet and no plain lines.
+    // The marker this button makes, and the length of one already there.
+    // `fn(&str) -> usize` is a function we can pass around like a value.
+    let own_len: fn(&str) -> usize = if numbered { number_len } else { bullet_len };
+
+    // Toggle off only if there's at least one line and no plain lines.
     let has_text = lines.iter().any(|l| !l.trim().is_empty());
-    let all_bullets = has_text && lines.iter().all(|l| l.trim().is_empty() || bullet_len(l) > 0);
+    let all_ours = has_text
+        && lines.iter().all(|l| l.trim().is_empty() || own_len(l.trim_start()) > 0);
+
+    // Numbering: one counter per indent level, e.g. [(0, 3), (2, 1)] means
+    // "3 items so far at the left edge, 1 so far indented by 2 spaces".
+    let mut counters: Vec<(usize, usize)> = Vec::new();
 
     let block: String = lines
         .iter()
         .map(|line| {
-            if line.trim().is_empty() {
-                // Cursor on an empty line: start a new bullet there.
-                // Blank lines between items are left alone.
-                return if has_text { line.to_string() } else { format!("{line}- ") };
-            }
             // Split "   - text" into indent "   " and "- text".
             let body = line.trim_start();
             let indent = &line[..line.len() - body.len()];
-            if all_bullets {
-                format!("{indent}{}", &body[bullet_len(body)..])
-            } else if bullet_len(body) > 0 {
-                line.to_string()
-            } else {
-                format!("{indent}- {}", &body[number_len(body)..])
+
+            if body.is_empty() {
+                // Cursor on an empty line: start a new item there.
+                // Blank lines between items are left alone.
+                return if has_text {
+                    line.to_string()
+                } else if numbered {
+                    format!("{line}1. ")
+                } else {
+                    format!("{line}- ")
+                };
             }
+
+            // The text after any list marker that's already there.
+            let content = &body[bullet_len(body).max(number_len(body))..];
+            if all_ours {
+                return format!("{indent}{content}"); // toggle off
+            }
+            if !numbered {
+                return format!("{indent}- {content}");
+            }
+            // Next number for this indent level: forget deeper levels,
+            // then count up (or start at 1).
+            counters.retain(|&(level, _)| level <= indent.len());
+            let n = match counters.last_mut() {
+                Some((level, n)) if *level == indent.len() => {
+                    *n += 1;
+                    *n
+                }
+                _ => {
+                    counters.push((indent.len(), 1));
+                    1
+                }
+            };
+            format!("{indent}{n}. {content}")
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -164,13 +210,11 @@ pub fn bullets(text: &str, sel: Range<usize>) -> Edit {
     Edit { text: out, selection: end..end }
 }
 
-/// Length of a bullet marker ("- ", "* " or "+ ") at the start of the
-/// line, after any indentation. 0 if the line isn't a bullet.
-fn bullet_len(line: &str) -> usize {
-    let body = line.trim_start();
-    let indent = line.len() - body.len();
+/// Length of a bullet marker ("- ", "* " or "+ ") at the start of `body`
+/// (a line with its indentation already removed). 0 if it isn't a bullet.
+fn bullet_len(body: &str) -> usize {
     if body.starts_with("- ") || body.starts_with("* ") || body.starts_with("+ ") {
-        indent + 2
+        2
     } else {
         0
     }
@@ -297,6 +341,22 @@ mod tests {
         assert_eq!(run("[1. one\n  2) two]", bullets), "- one\n  - two[]");
         // Empty line: start a new bullet with the cursor after it.
         assert_eq!(run("a\n[]", bullets), "a\n- []");
+    }
+
+    #[test]
+    fn numbered_lines() {
+        // Plain lines are numbered in order.
+        assert_eq!(run("[one\ntwo\nthree]", numbers), "1. one\n2. two\n3. three[]");
+        // Bullets switch over to numbers; a blank line is kept.
+        assert_eq!(run("[- one\n\n* two]", numbers), "1. one\n\n2. two[]");
+        // Indented lines get their own count, and the outer count carries on.
+        assert_eq!(run("[a\n  b\n  c\nd]", numbers), "1. a\n  1. b\n  2. c\n2. d[]");
+        // Already numbered (even wrongly): toggle off.
+        assert_eq!(run("[1. one\n5) two]", numbers), "one\ntwo[]");
+        // Empty line: start a numbered list.
+        assert_eq!(run("[]", numbers), "1. []");
+        // And numbers switch back to bullets with the other button.
+        assert_eq!(run("[1. one\n2. two]", bullets), "- one\n- two[]");
     }
 
     #[test]

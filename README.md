@@ -11,7 +11,7 @@ for Cisco, Junos and Bash.
 Written in Rust with [egui](https://github.com/emilk/egui). Runs on Windows
 and Linux (macOS should work but isn't tested). MIT licensed.
 
-## Features (v0.4.3)
+## Features (v0.5.0)
 
 - Split view: edit Markdown on the left, live preview on the right (drag the divider;
   each side keeps at least 25% of the window)
@@ -19,15 +19,25 @@ and Linux (macOS should work but isn't tested). MIT licensed.
   colored links and list bullets, and cisco/junos blocks in their config colors.
   View > Monospace editor font switches all text to monospace (remembered).
 - **Formatting toolbar:** **B**old, *I*talic, `<>` inline code, **Aa** heading sizes,
-  **```** code fence (cisco / junos / plain), **—** horizontal line, **• List**, **Link**,
+  **```** code fence (bash / cisco / junos / plain), **—** horizontal line, **• List**,
+  **1. List** (numbered, nested lists count separately), **Link**,
   **Image** (pick a file; saved as a relative path when it's in the same folder tree as your .md).
   Select text first to format it, or click with nothing selected to insert a placeholder.
-  Bold, Italic and List toggle: click again to remove them. Ctrl+Z undoes a toolbar
-  change, Ctrl+Y redoes it.
+  Bold, Italic and both List buttons toggle: click again to remove them. Ctrl+Z undoes a
+  toolbar change, Ctrl+Y redoes it.
+- **Find and replace** (Ctrl+F / Ctrl+H, or the Edit menu): a bar above the editor with
+  "3 of 12" counting, every match highlighted, Match case, Replace and Replace all
+  (Ctrl+Z undoes a Replace all). Text selected when you press Ctrl+F is searched for.
+- **Light and dark themes:** View > Theme > Dark, Light or Follow system (remembered).
+  Code blocks have their own color set for each theme.
+- **Color picker:** View > Colors... changes the code block colors with a color picker,
+  with a live preview. Save writes them to `theme.toml`, Cancel puts the old ones back.
+- **Open Recent** (File menu): the last 10 files, newest first. Hover an entry for its
+  full path; files that no longer exist are dropped from the list.
 - **Zoom** the whole window: Ctrl + (or Ctrl =), Ctrl -, Ctrl 0 to reset, or the View menu.
   Remembered between runs, along with the window size.
 - **Tables, task lists and strikethrough** in the preview
-- **Unsaved-changes warning** before New, Open, Edit colors, Quit or closing the window
+- **Unsaved-changes warning** before New, Open, Open Recent, Edit theme.toml, Quit or closing the window
 - **ⓘ About window** (top right): credits, version, Rust version, GitHub link,
   libraries and their licenses, keyboard shortcuts, and the MIT license
 - **App icon** on the window, taskbar and the .exe
@@ -36,7 +46,7 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 - ` ```junos ` blocks: set style and brace style
 - ` ```bash ` blocks (also `sh`, `shell`): keywords, commands, `$VARIABLES`, "strings", `--flags`, comments
 - Copy button on each config block (copies just the config)
-- Highlight colors you can edit in `theme.toml`
+- Highlight colors you can change with View > Colors... or in `theme.toml`
 - Open / Save / Save As (Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+N)
 - Keeps each file's line endings: Windows (CRLF) files stay CRLF when saved
 
@@ -48,7 +58,11 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 | Ctrl+S / Ctrl+Shift+S | Save / Save As |
 | Ctrl+B / Ctrl+I | Bold / Italic |
 | Ctrl+Z / Ctrl+Y | Undo / Redo |
+| Ctrl+F / Ctrl+H | Find / Find and replace |
+| Enter or F3 / Shift+Enter or Shift+F3 | Next / previous match |
+| Esc | Close the find bar |
 | Ctrl + / Ctrl - / Ctrl 0 | Zoom in / out / reset |
+
 - `MarkdownCFG notes.md` opens a file directly (works with Windows "Open with")
 
 ### What gets colored in config blocks
@@ -69,7 +83,14 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 
 ## Changing colors
 
-On first run Markdown CFG creates `theme.toml` next to the program:
+**The easy way:** View > Colors... opens a color picker for every category, with a tab
+for the dark theme and one for the light theme. Changes show in the preview straight away;
+**Save** writes them to `theme.toml` (your comments and word colors are kept),
+**Cancel** puts the old colors back.
+
+**By hand:** on first run Markdown CFG creates `theme.toml` next to the program.
+`[code]` is used with the dark theme, `[code_light]` with the light theme
+(same names, darker colors):
 
 ```toml
 [code]
@@ -86,16 +107,21 @@ keyword = "#C586C0"
 variable = "#9CDCFE"
 string = "#CE9178"
 flag = "#D7BA7D"
+
+[code_light]
+background = "#F6F8FA"
+text = "#24292F"
+# ... the same 13 names
 ```
 
-Use **View > Edit colors** to open it, change a color, and save (**Ctrl+S**): the new
+Use **View > Edit theme.toml** to open it, change a color, and save (**Ctrl+S**): the new
 colors apply right away. (If you edit it in another program, use **View > Reload colors**.)
 Files made by older versions are updated automatically: your colors are kept and any
 new color settings are added.
 
 **Coloring one specific word:** add a line with that word to the `[code]` section.
 It overrides the category color wherever that word appears in cisco, junos and bash
-blocks (any upper/lower case):
+blocks (any upper/lower case), in both themes:
 
 ```toml
 shutdown = "#F44747"
@@ -150,11 +176,13 @@ src/about.rs      ⓘ About window (About / Libraries / Shortcuts / License tabs
 src/md_style.rs   Markdown highlighting for the editor pane (+ tests)
 build.rs          captures Rust + library versions for About; embeds the .exe icon
 assets/           app icon (icon.ico, PNGs, SVG masters)
-src/preview.rs    right pane; splits out cisco/junos blocks
+src/preview.rs    right pane; splits out cisco/junos/bash blocks (+ tests)
 src/highlight.rs  the cisco/junos highlighter (+ tests)
 src/bash.rs       the bash highlighter (+ tests)
 src/theme.rs      loads theme.toml colors (+ tests)
-src/file_ops.rs   open/save dialogs
+src/file_ops.rs   open/save dialogs, line endings, recent files (+ tests)
+src/find.rs       find and replace: search functions (+ tests) and the find bar
+src/colors.rs     View > Colors... window (color picker)
 examples/welcome.md  shown at startup when no file is open
 ```
 
@@ -171,18 +199,13 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.4.1** | Title updates right after opening a file, cursor ready after File > New, file names (not full paths) in the status bar, corrected example configs |
 | **v0.4.2** | Saving `theme.toml` applies colors at once, old color files upgrade themselves, color single words (e.g. `shutdown = "#F44747"`), "Welcome" title on the start page |
 | **v0.4.3** | Bug fixes: "Don't save" + a cancelled Open keeps the unsaved warning, Italic no longer breaks **bold**, Ctrl+Y redoes toolbar edits, List button toggles and skips blank lines, Windows (CRLF) files open and save cleanly |
+| **v0.5.0** | Find & replace (Ctrl+F / Ctrl+H), light theme with a Dark / Light / Follow system switch, color picker (View > Colors...), File > Open Recent, numbered-list button, Edit menu |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
 ### Planned
 
-**Next (v0.5): everyday comfort**
-- Recent files list (File > Open Recent)
-- Color settings screen with a color picker, instead of editing `theme.toml` by hand
-- Light theme, plus a light/dark switch in the View menu
-- Find (Ctrl+F) and find & replace
-
-**v0.6: network-engineer tools**
+**Next (v0.6): network-engineer tools**
 - **Publish check:** flag public IP addresses in the open document, and offer to convert
   public IPv6 to `2001:db8::/32` documentation addresses before sharing
 - ` ```show ` blocks for command output (`show ip int brief`, `show interfaces`...)

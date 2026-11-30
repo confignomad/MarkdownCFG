@@ -4,6 +4,7 @@ use crate::format::{self, Edit};
 use crate::md_style::{self, Style};
 use crate::theme::Theme;
 use eframe::egui::{self, text::CCursor, text::LayoutJob, text_selection::CCursorRange, Color32, FontId, TextFormat};
+use std::ops::Range;
 
 /// A fixed ID for the editor widget, so the toolbar can find its
 /// cursor/selection and undo history.
@@ -21,6 +22,7 @@ pub enum Action {
     HorizontalRule,
     Fence(&'static str), // "cisco", "junos" or "" (plain)
     Bullets,
+    Numbers,
     Link,
     PickImage,     // toolbar button: the app shows a file picker first...
     Image(String), // ...then inserts the image with this path
@@ -73,8 +75,11 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
         if ui.button("—").on_hover_text("Horizontal line").clicked() {
             action = Some(Action::HorizontalRule);
         }
-        if ui.button("• List").on_hover_text("Bullet list").clicked() {
+        if ui.button("• List").on_hover_text("Bullet list (click again to remove)").clicked() {
             action = Some(Action::Bullets);
+        }
+        if ui.button("1. List").on_hover_text("Numbered list (click again to remove)").clicked() {
+            action = Some(Action::Numbers);
         }
         if ui.button("Link").on_hover_text("Link: select text first, then paste the address").clicked() {
             action = Some(Action::Link);
@@ -86,30 +91,95 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
     action
 }
 
+/// Search matches to highlight in the editor (from the find bar).
+/// `ranges` are byte ranges, in order; `current` is the selected one.
+#[derive(Clone, Default, PartialEq)]
+pub struct Marks {
+    pub ranges: Vec<Range<usize>>,
+    pub current: Option<usize>,
+}
+
+/// Everything the colored text depends on. If none of it changed since
+/// last frame, the old LayoutJob is reused.
+#[derive(PartialEq)]
+struct LookKey {
+    text: String,
+    mono: bool,
+    dark: bool,
+    marks: Marks,
+}
+
 /// Colors and fonts for the editor's Markdown highlighting.
 /// Kept with a cache, so the text is only re-analyzed when it changes.
 #[derive(Default)]
 pub struct EditorLook {
-    cache_key: Option<(String, bool)>, // (text, monospace?) the job was made for
+    cache_key: Option<LookKey>,
     job: LayoutJob,
 }
 
 impl EditorLook {
-    /// Call after the colors file is reloaded, so the editor redraws with them.
+    /// Call after colors change (theme.toml reloaded, Colors window),
+    /// so the editor redraws with them.
     pub fn clear(&mut self) {
         self.cache_key = None;
     }
 
     /// Turn the text into a colored LayoutJob (reusing the last one if
     /// nothing changed).
-    fn job(&mut self, text: &str, mono: bool, theme: &Theme) -> LayoutJob {
-        let fresh = matches!(&self.cache_key, Some((t, m)) if t == text && *m == mono);
+    fn job(&mut self, text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob {
+        let fresh = matches!(&self.cache_key,
+            Some(k) if k.text == text && k.mono == mono && k.dark == theme.dark && k.marks == *marks);
         if !fresh {
-            self.job = build_job(text, mono, theme);
-            self.cache_key = Some((text.to_string(), mono));
+            self.job = build_job(text, mono, theme, marks);
+            self.cache_key = Some(LookKey { text: text.to_string(), mono, dark: theme.dark, marks: marks.clone() });
         }
         self.job.clone()
     }
+}
+
+/// The editor's own colors for Markdown (not the config-block colors,
+/// which come from theme.toml). One set for dark, one for light.
+fn md_color(style: Style, dark: bool) -> Color32 {
+    let gray = Color32::from_gray;
+    let rgb = Color32::from_rgb;
+    match (style, dark) {
+        (Style::Normal, true) => gray(205),
+        (Style::Normal, false) => gray(36),
+        (Style::Heading(_) | Style::Bold, true) => gray(245),
+        (Style::Heading(_) | Style::Bold, false) => gray(0),
+        (Style::Marker, true) => gray(105),
+        (Style::Marker, false) => gray(150),
+        (Style::Italic, true) => gray(205),
+        (Style::Italic, false) => gray(36),
+        (Style::InlineCode, true) => rgb(0xCE, 0x91, 0x78),
+        (Style::InlineCode, false) => rgb(0x95, 0x38, 0x00),
+        (Style::LinkText, true) => rgb(0x4F, 0xA3, 0xFF),
+        (Style::LinkText, false) => rgb(0x09, 0x69, 0xDA),
+        (Style::Url, true) => gray(120),
+        (Style::Url, false) => gray(130),
+        (Style::ListBullet, true) => rgb(0xFF, 0xB0, 0x20), // brand amber
+        (Style::ListBullet, false) => rgb(0xB2, 0x6B, 0x00), // darker amber, readable on white
+        (Style::Quote, true) => gray(165),
+        (Style::Quote, false) => gray(90),
+        (Style::CodeBlock, true) => gray(200),
+        (Style::CodeBlock, false) => gray(50),
+        // Config blocks are colored from theme.toml in build_job.
+        (Style::Config(_), _) => gray(128),
+    }
+}
+
+/// Background behind search matches: (other matches, the current one).
+fn mark_colors(dark: bool) -> (Color32, Color32) {
+    if dark {
+        (Color32::from_rgb(0x4A, 0x3A, 0x12), Color32::from_rgb(0x8A, 0x5A, 0x00))
+    } else {
+        (Color32::from_rgb(0xFF, 0xF1, 0xA8), Color32::from_rgb(0xFF, 0xC8, 0x3D))
+    }
+}
+
+/// The editor's own background color.
+fn editor_background(dark: bool) -> Color32 {
+    if dark { Color32::from_gray(32) } else { Color32::WHITE }
 }
 
 /// Font sizes. Prose uses a normal reading font unless `mono` is on;
@@ -118,9 +188,11 @@ const TEXT_SIZE: f32 = 15.0;
 const CODE_SIZE: f32 = 14.0;
 const LINE_SPACING: f32 = 1.4; // line height = font size x this
 
-fn build_job(text: &str, mono: bool, theme: &Theme) -> LayoutJob {
-    let gray = Color32::from_gray;
+fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob {
     let mut job = LayoutJob::default();
+    let (mark_bg, current_bg) = mark_colors(theme.dark);
+    let code_bg = if theme.dark { Color32::from_gray(50) } else { Color32::from_gray(234) };
+    let mut m = 0; // index of the next search match that could apply
 
     for (range, style) in md_style::style(text) {
         let code = matches!(style, Style::InlineCode | Style::CodeBlock | Style::Config(_));
@@ -133,45 +205,69 @@ fn build_job(text: &str, mono: bool, theme: &Theme) -> LayoutJob {
         };
         let font = if code || mono { FontId::monospace(size) } else { FontId::proportional(size) };
         let color = match style {
-            Style::Normal => gray(205),
-            Style::Heading(_) | Style::Bold => gray(245),
-            Style::Marker => gray(105),
-            Style::Italic => gray(205),
-            Style::InlineCode => Color32::from_rgb(0xCE, 0x91, 0x78),
-            Style::LinkText => Color32::from_rgb(0x4F, 0xA3, 0xFF),
-            Style::Url => gray(120),
-            Style::ListBullet => Color32::from_rgb(0xFF, 0xB0, 0x20), // brand amber
-            Style::Quote => gray(165),
-            Style::CodeBlock => gray(200),
             Style::Config(kind) => theme.color_for(&text[range.clone()], kind),
+            other => md_color(other, theme.dark),
         };
         let mut format = TextFormat::simple(font, color);
         format.italics = matches!(style, Style::Italic | Style::Quote);
         format.line_height = Some(size * LINE_SPACING);
         if style == Style::InlineCode {
-            format.background = gray(50);
+            format.background = code_bg;
         }
-        job.append(&text[range], 0.0, format);
+
+        // Cut this piece where search matches start and end, so the
+        // matched part can get a highlight background.
+        // Pieces and matches are both in order, so `m` only moves forward.
+        let mut start = range.start;
+        while start < range.end {
+            // Skip matches that ended before this point.
+            while m < marks.ranges.len() && marks.ranges[m].end <= start {
+                m += 1;
+            }
+            let (end, background) = match marks.ranges.get(m) {
+                // Inside a match: highlight up to its end (or this piece's end).
+                Some(hit) if hit.start <= start => {
+                    let bg = if marks.current == Some(m) { current_bg } else { mark_bg };
+                    (hit.end.min(range.end), Some(bg))
+                }
+                // A match starts later in this piece: plain text up to it.
+                Some(hit) if hit.start < range.end => (hit.start, None),
+                // No more matches in this piece.
+                _ => (range.end, None),
+            };
+            let mut part = format.clone();
+            if let Some(bg) = background {
+                part.background = bg;
+            }
+            job.append(&text[start..end], 0.0, part);
+            start = end;
+        }
     }
     job
 }
 
+/// What the editor needs to know each frame, besides the text itself.
+pub struct EditorView<'a> {
+    pub theme: &'a Theme,
+    pub mono: bool,
+    /// Put the keyboard back in the editor (after a toolbar click, which
+    /// would otherwise leave focus on the button or menu), with this
+    /// selection - focusing can reset the selection, so we set it again.
+    pub refocus: Option<CCursorRange>,
+    /// Search matches to highlight.
+    pub marks: &'a Marks,
+    /// Scroll so this byte range is in view (the current search match).
+    pub scroll_to: Option<Range<usize>>,
+}
+
 /// Draw the editor. Returns true if the text changed this frame.
-/// `refocus`: put the keyboard back in the editor (after a toolbar click,
-/// which would otherwise leave focus on the button or menu), with this
-/// selection - focusing can reset the selection, so we set it again.
-pub fn show(
-    ui: &mut egui::Ui,
-    text: &mut String,
-    refocus: Option<CCursorRange>,
-    look: &mut EditorLook,
-    theme: &Theme,
-    mono: bool,
-) -> bool {
+pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: EditorView) -> bool {
+    let EditorView { theme, mono, refocus, marks, scroll_to } = view;
+
     // The layouter is how egui lets us color the text ourselves: it's
     // called with the current text and returns the laid-out "galley".
     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-        let mut job = look.job(buf.as_str(), mono, theme);
+        let mut job = look.job(buf.as_str(), mono, theme, marks);
         job.wrap.max_width = wrap_width;
         ui.painter().layout_job(job)
     };
@@ -183,21 +279,30 @@ pub fn show(
         // Always show the scroll bar, so it's clear there's more to scroll.
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .show(ui, |ui| {
-            let response = ui.add(
-                egui::TextEdit::multiline(text)
-                    .id(editor_id())
-                    .layouter(&mut layouter)
-                    // Shown when the document is empty, so a new file doesn't
-                    // look like a blank, dead box.
-                    .hint_text("Start typing Markdown here, or use File > Open...")
-                    // Soft dark gray (not terminal black), with room around the text.
-                    .background_color(Color32::from_gray(32))
-                    .margin(egui::vec2(14.0, 12.0))
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(40)
-                    .lock_focus(true), // Tab key types a tab instead of leaving the editor
-            );
+            // .show() instead of ui.add() also hands back the laid-out text
+            // (the "galley"), which we need to find where a match is on screen.
+            let output = egui::TextEdit::multiline(text)
+                .id(editor_id())
+                .layouter(&mut layouter)
+                // Shown when the document is empty, so a new file doesn't
+                // look like a blank, dead box.
+                .hint_text("Start typing Markdown here, or use File > Open...")
+                // Soft dark gray (not terminal black) or white, with room around the text.
+                .background_color(editor_background(theme.dark))
+                .margin(egui::vec2(14.0, 12.0))
+                .desired_width(f32::INFINITY)
+                .desired_rows(40)
+                .lock_focus(true) // Tab key types a tab instead of leaving the editor
+                .show(ui);
+            let response = output.response.response;
             changed = response.changed();
+
+            // Scroll the current search match into the middle of the view.
+            if let Some(range) = scroll_to {
+                let at = CCursor::new(format::byte_to_char(text, range.start.min(text.len())));
+                let rect = output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2());
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            }
             if let Some(selection) = refocus {
                 response.request_focus();
                 if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id()) {
@@ -235,6 +340,7 @@ pub fn apply(ctx: &egui::Context, text: &mut String, action: Action) -> CCursorR
         Action::HorizontalRule => format::horizontal_rule(text, sel),
         Action::Fence(tag) => format::fence(text, sel, tag),
         Action::Bullets => format::bullets(text, sel),
+        Action::Numbers => format::numbers(text, sel),
         Action::Link => format::link(text, sel),
         Action::Image(path) => format::image(text, sel, "image", &path),
         // The app turns PickImage into Image(path) before calling apply.
@@ -246,6 +352,37 @@ pub fn apply(ctx: &egui::Context, text: &mut String, action: Action) -> CCursorR
     let end = format::byte_to_char(&new_text, selection.end);
     *text = new_text;
     let selection = CCursorRange::two(CCursor::new(start), CCursor::new(end));
+    state.cursor.set_char_range(Some(selection));
+    state.store(ctx, editor_id());
+    selection
+}
+
+/// The editor's selection as a byte range (start..end, in order).
+/// None if the editor hasn't been clicked into yet.
+fn selection(ctx: &egui::Context, text: &str) -> Option<Range<usize>> {
+    let state = egui::TextEdit::load_state(ctx, editor_id())?;
+    let [a, b] = state.cursor.char_range()?.sorted_cursors();
+    Some(format::char_to_byte(text, a.index.0)..format::char_to_byte(text, b.index.0))
+}
+
+/// The selected text, if any (Ctrl+F uses it as the search text).
+pub fn selected_text(ctx: &egui::Context, text: &str) -> Option<String> {
+    selection(ctx, text).filter(|r| !r.is_empty()).map(|r| text[r].to_string())
+}
+
+/// Where the cursor is, as a byte position (0 if unknown).
+pub fn cursor_byte(ctx: &egui::Context, text: &str) -> usize {
+    selection(ctx, text).map_or(0, |r| r.start)
+}
+
+/// Select a byte range in the editor (e.g. a search match).
+/// Returns it as egui's selection type, for refocusing the editor later.
+pub fn select(ctx: &egui::Context, text: &str, range: Range<usize>) -> CCursorRange {
+    let selection = CCursorRange::two(
+        CCursor::new(format::byte_to_char(text, range.start)),
+        CCursor::new(format::byte_to_char(text, range.end)),
+    );
+    let mut state = egui::TextEdit::load_state(ctx, editor_id()).unwrap_or_default();
     state.cursor.set_char_range(Some(selection));
     state.store(ctx, editor_id());
     selection

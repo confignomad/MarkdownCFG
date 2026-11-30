@@ -41,8 +41,13 @@ Ron builds from Sublime Text (Cargo build system, Ctrl+B).
   git-ignored). Zoom and window size are saved by eframe persistence.
 - Toolbar actions are pure functions in `src/format.rs` with tests; egui
   plumbing stays in `src/editor.rs`. Editor highlighting lives in `src/md_style.rs`.
-- UI conventions (Ron is big on UX): standard menu order, File · View on the left,
-  ⓘ at the far right. Don't lock the window size.
+- UI conventions (Ron is big on UX): standard menu order, File · Edit · View on the
+  left, ⓘ at the far right. Don't lock the window size.
+- Light/dark: View > Theme (Dark / Light / Follow system). Editor Markdown colors are
+  in `editor::md_color`; code block colors come from theme.toml `[code]` (dark) and
+  `[code_light]` (light). Anything new with a color needs both.
+- Text edits made by the app (toolbar, Replace) go through `record_edit` in app.rs
+  so Ctrl+Z / Ctrl+Y can undo them.
 - egui's built-in fonts have no emoji/symbol glyphs (we skip the emoji fonts to stay
   small): draw icons by hand (see `about::info_button`) or use text labels.
 - App icon = Ron's personal brand mark (assets/). Keep the core mark unchanged.
@@ -52,14 +57,13 @@ Ron builds from Sublime Text (Cargo build system, Ctrl+B).
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.4.3 (see README). v0.4.3 = bug fixes (dirty flag after
-  "Don't save", italic vs bold toggle, toolbar redo, bullet toggle, CRLF files).
+- Released: v0.1 → v0.5.0 (see README). v0.5.0 = find/replace, light theme,
+  color picker, recent files, numbered-list button, Edit menu.
 - Known limitation: the preview splits the document at cisco/junos/bash fences, so
   an indented fence inside a list item breaks the list and reference links don't
   resolve across a block. egui_commonmark 0.26 has no code-block hook; fix later.
 - Already works via egui_commonmark: tables, task lists, strikethrough.
-- Next (v0.5): recent files, color picker screen, light theme, find/replace.
-- v0.6: publish check (public IPs → flag, IPv6 → 2001:db8::/32), ```show blocks,
+- Next (v0.6): publish check (public IPs → flag, IPv6 → 2001:db8::/32), ```show blocks,
   table template button.
 - v0.7: outline panel, links between local .md files, scroll sync.
 - Later: python blocks, HTML/PDF export, GitHub release downloads.

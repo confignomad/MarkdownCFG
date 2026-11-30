@@ -3,7 +3,7 @@
 
 [package]
 name = "markdown-cfg"
-version = "0.4.3"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 description = "Markdown CFG: a lightweight Markdown reader/editor for network engineers"

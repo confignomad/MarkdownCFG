@@ -89,6 +89,39 @@ fn to_lf(text: String) -> (String, bool) {
     }
 }
 
+/// How many files File > Open Recent remembers.
+pub const RECENT_MAX: usize = 10;
+
+/// Put `path` at the top of the recent-files list: removes it if it was
+/// already in the list (so it only appears once) and drops the oldest
+/// entries past RECENT_MAX.
+pub fn add_recent(list: &mut Vec<PathBuf>, path: &Path) {
+    list.retain(|p| !same_path(p, path));
+    list.insert(0, path.to_path_buf());
+    list.truncate(RECENT_MAX);
+}
+
+/// Are these the same file? Windows ignores upper/lower case in file
+/// names (C:\Notes\a.md is the same file as c:\notes\A.md); Linux doesn't.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+/// The label for a recent file in the menu: "notes.md  (site-docs)",
+/// i.e. the file name plus the folder it's in, so two README.md files
+/// can be told apart without showing the whole path.
+pub fn recent_label(path: &Path) -> String {
+    let folder = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+    match folder {
+        Some(folder) => format!("{}  ({folder})", name(path)),
+        None => name(path),
+    }
+}
+
 /// The folder a file is in, written as a file:// prefix, so images
 /// like ![](img/diagram.png) load relative to the .md file.
 pub fn image_base(path: Option<&Path>) -> String {
@@ -109,6 +142,21 @@ mod tests {
         assert_eq!(image_link(Path::new("/tmp/x.png"), Some(doc)), "file:///tmp/x.png");
         assert_eq!(image_link(Path::new("/tmp/x.png"), None), "file:///tmp/x.png");
         assert_eq!(image_link(Path::new("/home/ron/notes/rack photo.png"), Some(doc)), "<rack photo.png>");
+    }
+
+    #[test]
+    fn recent_files() {
+        let mut list = Vec::new();
+        add_recent(&mut list, Path::new("/notes/a.md"));
+        add_recent(&mut list, Path::new("/notes/b.md"));
+        add_recent(&mut list, Path::new("/notes/a.md")); // opened again: moves to the top
+        assert_eq!(list, vec![PathBuf::from("/notes/a.md"), PathBuf::from("/notes/b.md")]);
+        for i in 0..20 {
+            add_recent(&mut list, Path::new(&format!("/notes/{i}.md")));
+        }
+        assert_eq!(list.len(), RECENT_MAX);
+        assert_eq!(list[0], PathBuf::from("/notes/19.md"));
+        assert_eq!(recent_label(Path::new("/docs/site-a/README.md")), "README.md  (site-a)");
     }
 
     #[test]

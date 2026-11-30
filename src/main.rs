@@ -9,8 +9,10 @@
 mod about;
 mod app;
 mod bash;
+mod colors;
 mod editor;
 mod file_ops;
+mod find;
 mod format;
 mod highlight;
 mod md_style;
