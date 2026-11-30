@@ -31,6 +31,10 @@ cargo build --release   # target\release\MarkdownCFG.exe
 
 Ron builds from Sublime Text (Cargo build system, Ctrl+B).
 
+Standalone: `.cargo/config.toml` sets `+crt-static` for the Windows msvc target, so
+the release .exe needs no vcruntime140.dll. Check after build changes: the .exe must
+not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var overrides it.
+
 ## Conventions
 
 - Version lives only in `Cargo.toml`; the About box reads it at compile time.

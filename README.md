@@ -146,6 +146,15 @@ cargo test             # run the tests
 The first build downloads the dependencies and takes a few minutes.
 After that, builds are much faster.
 
+**Standalone .exe (Windows):** `target\release\MarkdownCFG.exe` is the whole app, one
+file of about 6 MB. Copy it anywhere and run it, no installer needed. The Microsoft C
+runtime is built in (set in `.cargo/config.toml`), so it also runs on PCs without the
+Visual C++ Redistributable. Put it in a folder you can write to (e.g.
+`%LOCALAPPDATA%\Programs\MarkdownCFG`), not `C:\Program Files`: `theme.toml` is created
+next to the .exe. Settings (zoom, theme, recent files) are kept per user in
+`%APPDATA%\MarkdownCFG`. Close the app before rebuilding: Windows locks a running .exe
+("Access is denied").
+
 **Windows .exe icon:** the build embeds `assets/icon.ico` using the Windows resource
 compiler from the Visual Studio Build Tools. If that isn't installed, the build still
 succeeds with a warning and the .exe just shows the default icon.
@@ -175,6 +184,7 @@ src/format.rs     what each toolbar button does to the text (+ tests)
 src/about.rs      ⓘ About window (About / Libraries / Shortcuts / License tabs)
 src/md_style.rs   Markdown highlighting for the editor pane (+ tests)
 build.rs          captures Rust + library versions for About; embeds the .exe icon
+.cargo/config.toml  Windows: builds the C runtime into the .exe (standalone)
 assets/           app icon (icon.ico, PNGs, SVG masters)
 src/preview.rs    right pane; splits out cisco/junos/bash blocks (+ tests)
 src/highlight.rs  the cisco/junos highlighter (+ tests)

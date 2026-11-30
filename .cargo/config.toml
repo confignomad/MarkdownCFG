@@ -1,0 +1,11 @@
+# Cargo settings for this project (Cargo reads this file automatically).
+#
+# Windows: build the Microsoft C runtime into MarkdownCFG.exe, so the .exe runs
+# on any Windows PC on its own. Without this it needs vcruntime140.dll (the
+# Visual C++ Redistributable), which some PCs don't have: the app then won't
+# start ("VCRUNTIME140.dll was not found"). Costs about 0.2 MB.
+#
+# Applies only to Windows builds (the msvc target). Linux builds are unaffected.
+# Note: a RUSTFLAGS environment variable, if set, replaces this setting.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
