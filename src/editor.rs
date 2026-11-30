@@ -143,7 +143,7 @@ fn build_job(text: &str, mono: bool, theme: &Theme) -> LayoutJob {
             Style::ListBullet => Color32::from_rgb(0xFF, 0xB0, 0x20), // brand amber
             Style::Quote => gray(165),
             Style::CodeBlock => gray(200),
-            Style::Config(kind) => theme.color(kind),
+            Style::Config(kind) => theme.color_for(&text[range.clone()], kind),
         };
         let mut format = TextFormat::simple(font, color);
         format.italics = matches!(style, Style::Italic | Style::Quote);
@@ -187,6 +187,9 @@ pub fn show(
                 egui::TextEdit::multiline(text)
                     .id(editor_id())
                     .layouter(&mut layouter)
+                    // Shown when the document is empty, so a new file doesn't
+                    // look like a blank, dead box.
+                    .hint_text("Start typing Markdown here, or use File > Open...")
                     // Soft dark gray (not terminal black), with room around the text.
                     .background_color(Color32::from_gray(32))
                     .margin(egui::vec2(14.0, 12.0))

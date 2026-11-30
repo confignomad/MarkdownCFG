@@ -56,12 +56,18 @@ pub fn image_link(image: &Path, doc: Option<&Path>) -> String {
     if link.contains(' ') { format!("<{link}>") } else { link }
 }
 
+/// Just the file name ("notes.md"), for messages. Full paths stay out of
+/// the status bar so screenshots never show your folders or username.
+pub fn name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 pub fn read(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("Couldn't open {}: {e}", path.display()))
+    std::fs::read_to_string(path).map_err(|e| format!("Couldn't open {}: {e}", name(path)))
 }
 
 pub fn write(path: &Path, text: &str) -> Result<(), String> {
-    std::fs::write(path, text).map_err(|e| format!("Couldn't save {}: {e}", path.display()))
+    std::fs::write(path, text).map_err(|e| format!("Couldn't save {}: {e}", name(path)))
 }
 
 /// The folder a file is in, written as a file:// prefix, so images

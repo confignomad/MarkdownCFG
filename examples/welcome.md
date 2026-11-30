@@ -22,17 +22,31 @@ Tag a code block with `cisco` (covers IOS, IOS-XE, NX-OS and ASA):
 ```cisco
 hostname CORE-SW1
 !
-interface GigabitEthernet0/1
+ip routing
+ipv6 unicast-routing
+!
+vlan 100
+ name USERS
+!
+interface GigabitEthernet1/0/1
  description Uplink to R1
+ no switchport
  ip address 10.1.1.2 255.255.255.0
  ipv6 address 2001:db8:10::2/64
  no shutdown
 !
 interface Vlan100
+ description Users
  ip address 192.168.100.1 255.255.255.0
+ no shutdown
 !
 access-list 10 permit 192.168.0.0 0.0.255.255
-access-list 10 deny any
+access-list 10 deny any log
+!
+line vty 0 4
+ access-class 10 in
+ transport input ssh
+! SSH also needs: ip domain name, crypto key generate rsa, and a login method
 ```
 
 ## Bash blocks
@@ -41,29 +55,43 @@ Tag a code block with `bash` (or `sh` / `shell`) for Linux scripts:
 
 ```bash
 #!/bin/bash
-# Bring up the uplinks and check the gateway
+# Bring up each uplink and check the gateway through it
 for IFACE in eth0 eth1; do
     sudo ip link set "$IFACE" up
+    sleep 3   # give the link time to negotiate before testing
+    if ping -c 2 -W 1 -I "$IFACE" 192.168.1.1 > /dev/null 2>&1; then
+        echo "Gateway reachable on $IFACE"
+    else
+        echo "Gateway NOT reachable on $IFACE"
+    fi
 done
-if ping -c 2 -W 1 192.168.1.1 > /dev/null; then
-    echo "Gateway reachable on $IFACE"
-fi
 ```
 
 ## Junos blocks
+
+Tag a code block with `junos` (set style or brace style):
 
 ```junos
 # set style
 set system host-name EDGE-R2
 set interfaces ge-0/0/0 unit 0 family inet address 172.16.0.1/30
-set firewall filter PROTECT term ssh then accept
-set firewall filter PROTECT term other then discard
+# SSH to the router only from the management network
+set firewall family inet filter PROTECT-RE term allow-ssh from source-address 192.168.100.0/24
+set firewall family inet filter PROTECT-RE term allow-ssh from protocol tcp
+set firewall family inet filter PROTECT-RE term allow-ssh from destination-port ssh
+set firewall family inet filter PROTECT-RE term allow-ssh then accept
+set firewall family inet filter PROTECT-RE term block-ssh from protocol tcp
+set firewall family inet filter PROTECT-RE term block-ssh from destination-port ssh
+set firewall family inet filter PROTECT-RE term block-ssh then discard
+# Everything else (routing protocols, ICMP, NTP...) is still allowed
+set firewall family inet filter PROTECT-RE term accept-rest then accept
+set interfaces lo0 unit 0 family inet filter input PROTECT-RE
 ```
 
 ## Colors
 
-Choose **View > Edit colors** to change the highlight colors, save,
-then **View > Reload colors**.
+Choose **View > Edit colors** to change the highlight colors, then save
+(**Ctrl+S**): the new colors apply right away.
 
 > Example addresses use private (RFC 1918) and documentation
 > (2001:db8::/32) ranges.

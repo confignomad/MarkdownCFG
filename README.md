@@ -4,7 +4,9 @@ Concept and design by Ron Staples · Vibe programming by Claude AI · First draf
 
 A lightweight Markdown reader/editor for network engineers.
 Editor on the left, live preview on the right, with syntax highlighting
-for Cisco and Junos configs.
+for Cisco, Junos and Bash.
+
+![Markdown CFG: editor on the left, live preview on the right](assets/Screenshot.png)
 
 Written in Rust with [egui](https://github.com/emilk/egui). Runs on Windows
 and Linux (macOS should work but isn't tested). MIT licensed.
@@ -83,7 +85,21 @@ string = "#CE9178"
 flag = "#D7BA7D"
 ```
 
-Use **View > Edit colors** to open it, save it, then **View > Reload colors**.
+Use **View > Edit colors** to open it, change a color, and save (**Ctrl+S**): the new
+colors apply right away. (If you edit it in another program, use **View > Reload colors**.)
+Files made by older versions are updated automatically: your colors are kept and any
+new color settings are added.
+
+**Coloring one specific word:** add a line with that word to the `[code]` section.
+It overrides the category color wherever that word appears in cisco, junos and bash
+blocks (any upper/lower case):
+
+```toml
+shutdown = "#F44747"
+no = "#F44747"
+```
+
+If a value isn't a valid `#RRGGBB` color, the status bar says which setting to fix.
 Any color you leave out falls back to the default.
 
 ## Building
@@ -144,6 +160,12 @@ examples/welcome.md  shown at startup when no file is open
 - **v0.2 (done):** toolbar, zoom, unsaved-changes warning, About
 - **v0.3 (done):** File · View · ⓘ layout, tabbed About, editor highlighting, Image button, app icon
 - **v0.4 (done):** renamed to Markdown CFG, ` ```bash ` blocks
+- **v0.4.1 (done):** window title updates right after opening a file; File > New puts
+  the cursor in the editor with a hint; status bar shows file names, not full paths
+  (hover it for the full path); corrected welcome-page examples
+- **v0.4.2 (done):** saving theme.toml applies colors immediately; old theme.toml files
+  are upgraded automatically; the start page is titled "Welcome"; color single words
+  (e.g. `shutdown = "#F44747"`)
 - **Next:** Python blocks (if wanted), recent files, light/dark themes, color picker screen
 - **v0.3:** tables, task lists, more code languages, highlighting in the editor pane
 - **v0.4:** click links between local `.md` files, outline panel, find & replace

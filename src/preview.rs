@@ -118,6 +118,11 @@ pub fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, theme: &
         // Always show the scroll bar, so it's clear there's more to scroll.
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .show(ui, |ui| {
+            if text.trim().is_empty() {
+                ui.add_space(8.0);
+                ui.weak("The preview appears here as you type.");
+                return;
+            }
             for (i, segment) in split(text).into_iter().enumerate() {
                 // push_id gives each piece its own ID so egui doesn't
                 // mix up widgets from different pieces.
@@ -141,7 +146,7 @@ fn code_block(ui: &mut egui::Ui, body: &str, lang: Lang, theme: &Theme) {
     let mut job = LayoutJob::default();
     let font = FontId::monospace(13.0);
     for (piece, kind) in highlight::highlight(body.trim_end_matches('\n'), lang) {
-        job.append(&piece, 0.0, TextFormat::simple(font.clone(), theme.color(kind)));
+        job.append(&piece, 0.0, TextFormat::simple(font.clone(), theme.color_for(&piece, kind)));
     }
 
     ui.add_space(4.0);

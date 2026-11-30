@@ -51,6 +51,12 @@ Ron builds from Sublime Text (Cargo build system, Ctrl+B).
 
 - v0.1: split view, open/save, cisco/junos highlighting, editable colors
 - v0.2: toolbar, zoom, unsaved-changes prompt, About menu
+- v0.4.2: saving theme.toml applies colors; old theme.toml auto-upgraded (header +
+  missing keys, user values kept); start page titled "Welcome"; any non-category
+  name under [code] (or in an optional [words] section) colors that exact word;
+  invalid hex values are reported in the status bar
+- v0.4.1: title/focus fixes, empty-document hints, no full paths in the status
+  bar (keeps usernames out of screenshots), corrected welcome examples
 - v0.4: renamed to Markdown CFG; bash/sh/shell blocks (own highlighter in
   `src/bash.rs`; syntect measured at +1.5-1.8 MB and ~70x slower, so we write
   small highlighters per language instead)

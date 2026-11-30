@@ -121,20 +121,32 @@ impl MdReader {
         self.status = "New file".into();
         self.format_undo.clear();
         editor::reset(&self.ctx);
+        self.focus_editor_at_top();
     }
 
     fn open_path(&mut self, path: PathBuf) {
         match file_ops::read(&path) {
             Ok(text) => {
                 self.text = text;
-                self.status = format!("Opened {}", path.display());
+                self.status = format!("Opened {}", file_ops::name(&path));
                 self.path = Some(path);
                 self.dirty = false;
                 self.format_undo.clear();
                 editor::reset(&self.ctx); // don't let Ctrl+Z undo into the old file
+                self.focus_editor_at_top();
             }
             Err(e) => self.status = e,
         }
+    }
+
+    /// Put the keyboard in the editor with the cursor at the top, and redraw
+    /// straight away (after a file dialog closes, egui would otherwise wait
+    /// for the next mouse move before showing the change).
+    fn focus_editor_at_top(&mut self) {
+        let top = egui::text::CCursor::new(0);
+        self.refocus_selection = Some(egui::text_selection::CCursorRange::one(top));
+        self.refocus = 2;
+        self.ctx.request_repaint();
     }
 
     fn save(&mut self) {
@@ -155,7 +167,12 @@ impl MdReader {
     fn save_to(&mut self, path: PathBuf) {
         match file_ops::write(&path, &self.text) {
             Ok(()) => {
-                self.status = format!("Saved {}", path.display());
+                self.status = format!("Saved {}", file_ops::name(&path));
+                // Saving the colors file applies the new colors right away.
+                if Theme::path().as_deref() == Some(path.as_path()) {
+                    self.reload_colors();
+                    self.status = "Saved theme.toml - colors applied".into();
+                }
                 self.path = Some(path);
                 self.dirty = false;
             }
@@ -227,7 +244,11 @@ impl MdReader {
     }
 
     /// Window title: "notes.md * - Markdown CFG" (the * means unsaved).
+    /// The welcome page, untouched, is titled "Welcome".
     fn title(&self) -> String {
+        if self.path.is_none() && !self.dirty && self.text == WELCOME {
+            return "Welcome - Markdown CFG".into();
+        }
         let star = if self.dirty { " *" } else { "" };
         format!("{}{star} - Markdown CFG", self.file_name())
     }
@@ -333,13 +354,6 @@ impl eframe::App for MdReader {
         if self.pending.is_none() && !self.about.open {
             self.shortcuts(&ctx);
         }
-        // Only tell the window about a new title when it actually changes -
-        // sending it every frame would make egui redraw nonstop (high CPU).
-        let title = self.title();
-        if title != self.last_title {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
-            self.last_title = title;
-        }
 
         // --- menu bar ---
         egui::Panel::top("menu").show(ui, |ui| {
@@ -387,7 +401,11 @@ impl eframe::App for MdReader {
         // --- status bar ---
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(&self.status);
+                // Hover the status bar to see the full path of the open file.
+                let status = ui.label(&self.status);
+                if let Some(path) = &self.path {
+                    status.on_hover_text(path.display().to_string());
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!("Zoom {:.0}%", ctx.zoom_factor() * 100.0));
                 });
@@ -424,6 +442,15 @@ impl eframe::App for MdReader {
         // --- dialogs (drawn last so they sit on top) ---
         self.about.show(&ctx);
         self.unsaved_prompt(&ctx);
+
+        // Window title last, so it reflects anything done this frame
+        // (e.g. a file just opened). Only send it when it changes -
+        // sending it every frame would make egui redraw nonstop (high CPU).
+        let title = self.title();
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
     }
 
     /// Called by eframe when closing (and every so often): remember the zoom
