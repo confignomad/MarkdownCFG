@@ -1,0 +1,242 @@
+//! The formatting toolbar's actions: bold, italic, headings, fences ...
+//!
+//! Every function here works on plain text and returns a new version of
+//! the text plus where the selection should end up. Nothing here knows
+//! about egui, which makes it easy to test (see the tests at the bottom).
+//!
+//! Positions are *byte* offsets into the text, and `Range<usize>` is a
+//! start..end pair, like Python's slice text[start:end].
+
+use std::ops::Range;
+
+/// The result of an action: the new text and the new selection.
+pub struct Edit {
+    pub text: String,
+    pub selection: Range<usize>,
+}
+
+/// Wrap the selection in markers, e.g. `**bold**` or `*italic*`.
+///
+/// - Nothing selected: insert `prefix + placeholder + suffix` and select
+///   the placeholder, so you can just type over it.
+/// - Already wrapped: remove the markers (so the button toggles).
+pub fn wrap(text: &str, sel: Range<usize>, prefix: &str, suffix: &str, placeholder: &str) -> Edit {
+    let (start, end) = (sel.start, sel.end);
+
+    // Toggle off: the markers sit right outside the selection.
+    if start >= prefix.len()
+        && text[..start].ends_with(prefix)
+        && text[end..].starts_with(suffix)
+        && start != end
+    {
+        let mut out = String::with_capacity(text.len());
+        out.push_str(&text[..start - prefix.len()]);
+        out.push_str(&text[start..end]);
+        out.push_str(&text[end + suffix.len()..]);
+        let new_start = start - prefix.len();
+        return Edit { text: out, selection: new_start..new_start + (end - start) };
+    }
+
+    let inner = if start == end { placeholder } else { &text[start..end] };
+    let out = format!("{}{prefix}{inner}{suffix}{}", &text[..start], &text[end..]);
+    let inner_start = start + prefix.len();
+    Edit { text: out, selection: inner_start..inner_start + inner.len() }
+}
+
+/// Make the current line a heading of `level` (1-3), or normal text (0).
+/// Any existing `#` marks on the line are replaced.
+pub fn heading(text: &str, sel: Range<usize>, level: usize) -> Edit {
+    let line_start = text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
+    let line = &text[line_start..];
+    // How many characters of "### " are already there?
+    let hashes = line.len() - line.trim_start_matches('#').len();
+    let mut old_mark = hashes;
+    if hashes > 0 && line[hashes..].starts_with(' ') {
+        old_mark += 1;
+    }
+    let new_mark = if level == 0 { String::new() } else { format!("{} ", "#".repeat(level)) };
+
+    let out = format!("{}{new_mark}{}", &text[..line_start], &text[line_start + old_mark..]);
+    // Shift the selection by however much the line grew or shrank.
+    let shift = |p: usize| (p.max(line_start + old_mark) + new_mark.len()) - old_mark;
+    Edit { text: out, selection: shift(sel.start)..shift(sel.end) }
+}
+
+/// Insert a horizontal line (`---`) on its own line at the cursor.
+pub fn horizontal_rule(text: &str, sel: Range<usize>) -> Edit {
+    let at = sel.end;
+    // A blank line before `---` matters: right under text, `---` would
+    // turn that text into a heading instead of drawing a line.
+    let before = if at == 0 || text[..at].ends_with("\n\n") {
+        ""
+    } else if text[..at].ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let after = if text[at..].starts_with("\n\n") {
+        ""
+    } else if text[at..].starts_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let insert = format!("{before}---{after}");
+    let out = format!("{}{insert}{}", &text[..at], &text[at..]);
+    // Cursor goes on the line below the `---` (reusing an existing
+    // blank line if there was one).
+    let cursor = at + insert.len() + if after.is_empty() { 1 } else { 0 };
+    Edit { text: out, selection: cursor..cursor }
+}
+
+/// Wrap the selection in a fenced code block: ```tag ... ```
+/// With nothing selected, insert an empty block with the cursor inside.
+pub fn fence(text: &str, sel: Range<usize>, tag: &str) -> Edit {
+    let (start, end) = (sel.start, sel.end);
+    let before = if start == 0 || text[..start].ends_with('\n') { "" } else { "\n" };
+    let body = text[start..end].trim_end_matches('\n');
+    let open = format!("{before}```{tag}\n");
+    let close = if text[end..].starts_with('\n') { "\n```" } else { "\n```\n" };
+
+    let out = format!("{}{open}{body}{close}{}", &text[..start], &text[end..]);
+    let body_start = start + open.len();
+    Edit { text: out, selection: body_start..body_start + body.len() }
+}
+
+/// Put "- " in front of every line in the selection (bullet list).
+pub fn bullets(text: &str, sel: Range<usize>) -> Edit {
+    let line_start = text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
+    let block_end = if sel.end > sel.start && text[..sel.end].ends_with('\n') {
+        sel.end - 1 // selection ends at the start of a line: don't include it
+    } else {
+        text[sel.end..].find('\n').map_or(text.len(), |i| sel.end + i)
+    };
+    let block: String = text[line_start..block_end]
+        .split('\n')
+        .map(|line| if line.starts_with("- ") { line.to_string() } else { format!("- {line}") })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let out = format!("{}{block}{}", &text[..line_start], &text[block_end..]);
+    let end = line_start + block.len();
+    Edit { text: out, selection: end..end }
+}
+
+/// Turn the selection into a link: [selection](url), with "url" selected
+/// so you can paste the address straight in.
+pub fn link(text: &str, sel: Range<usize>) -> Edit {
+    let label = if sel.start == sel.end { "link text" } else { &text[sel.clone()] };
+    let out = format!("{}[{label}](url){}", &text[..sel.start], &text[sel.end..]);
+    let url_start = sel.start + label.len() + 3; // past "[", label, "]("
+    Edit { text: out, selection: url_start..url_start + 3 }
+}
+
+/// Insert an image: ![alt](path). The alt text (the description shown if
+/// the image can't load) is selected so you can type over it.
+/// If text was selected, it becomes the alt text.
+pub fn image(text: &str, sel: Range<usize>, default_alt: &str, path: &str) -> Edit {
+    let alt = if sel.start == sel.end { default_alt } else { &text[sel.clone()] };
+    let out = format!("{}![{alt}]({path}){}", &text[..sel.start], &text[sel.end..]);
+    let alt_start = sel.start + 2; // past "!["
+    Edit { text: out, selection: alt_start..alt_start + alt.len() }
+}
+
+// ---------------------------------------------------------------------
+// Character <-> byte positions.
+// egui counts positions in characters, Rust strings are indexed in bytes.
+// They only differ for non-ASCII text (é, ü, emoji ...), but they must be
+// converted or a cut could land in the middle of a character.
+// ---------------------------------------------------------------------
+
+pub fn char_to_byte(text: &str, char_index: usize) -> usize {
+    text.char_indices().nth(char_index).map_or(text.len(), |(b, _)| b)
+}
+
+pub fn byte_to_char(text: &str, byte_index: usize) -> usize {
+    text[..byte_index].chars().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run an action on text where [ and ] mark the selection,
+    /// and return the result with [ ] marking the new selection.
+    /// e.g. "a [b] c" means "b" is selected.
+    fn run(marked: &str, f: impl Fn(&str, Range<usize>) -> Edit) -> String {
+        let start = marked.find('[').unwrap();
+        let end = marked.find(']').unwrap() - 1;
+        let text = marked.replacen('[', "", 1).replacen(']', "", 1);
+        let e = f(&text, start..end);
+        let mut out = e.text.clone();
+        out.insert(e.selection.end, ']');
+        out.insert(e.selection.start, '[');
+        out
+    }
+
+    #[test]
+    fn bold_wraps_and_toggles() {
+        assert_eq!(run("say [hi] now", |t, s| wrap(t, s, "**", "**", "bold")), "say **[hi]** now");
+        assert_eq!(run("say **[hi]** now", |t, s| wrap(t, s, "**", "**", "bold")), "say [hi] now");
+        assert_eq!(run("x []", |t, s| wrap(t, s, "**", "**", "bold")), "x **[bold]**");
+    }
+
+    #[test]
+    fn headings() {
+        assert_eq!(run("intro\nTi[]tle\n", |t, s| heading(t, s, 2)), "intro\n## Ti[]tle\n");
+        assert_eq!(run("## Ti[]tle", |t, s| heading(t, s, 1)), "# Ti[]tle");
+        assert_eq!(run("### Ti[]tle", |t, s| heading(t, s, 0)), "Ti[]tle");
+    }
+
+    #[test]
+    fn horizontal_rules() {
+        assert_eq!(run("text[]", horizontal_rule), "text\n\n---\n\n[]");
+        assert_eq!(run("text\n\n[]", horizontal_rule), "text\n\n---\n\n[]");
+        // At the end of a line that already has a blank line after it:
+        // no extra blank lines pile up.
+        assert_eq!(run("title[]\n\nnext", horizontal_rule), "title\n\n---\n[]\nnext");
+    }
+
+    #[test]
+    fn fences() {
+        assert_eq!(run("[]", |t, s| fence(t, s, "cisco")), "```cisco\n[]\n```\n");
+        assert_eq!(
+            run("[hostname R1\n]rest", |t, s| fence(t, s, "cisco")),
+            "```cisco\n[hostname R1]\n```\nrest"
+        );
+        assert_eq!(run("abc[]", |t, s| fence(t, s, "junos")), "abc\n```junos\n[]\n```\n");
+    }
+
+    #[test]
+    fn bullet_lines() {
+        assert_eq!(run("[one\ntwo]\nthree", bullets), "- one\n- two[]\nthree");
+        assert_eq!(run("- a[]", bullets), "- a[]");
+    }
+
+    #[test]
+    fn links() {
+        // Links use [ ] themselves, so check this one directly.
+        let e = link("see docs here", 4..8);
+        assert_eq!(e.text, "see [docs](url) here");
+        assert_eq!(&e.text[e.selection], "url");
+        let e = link("", 0..0);
+        assert_eq!(e.text, "[link text](url)");
+        assert_eq!(&e.text[e.selection], "url");
+    }
+
+    #[test]
+    fn images() {
+        let e = image("see ", 4..4, "diagram", "img/net.png");
+        assert_eq!(e.text, "see ![diagram](img/net.png)");
+        assert_eq!(&e.text[e.selection], "diagram");
+        let e = image("Core switch", 0..11, "x", "a.png");
+        assert_eq!(e.text, "![Core switch](a.png)");
+    }
+
+    #[test]
+    fn non_ascii_positions() {
+        let t = "héllo";
+        assert_eq!(char_to_byte(t, 2), 3); // 'é' is 2 bytes
+        assert_eq!(byte_to_char(t, 3), 2);
+        assert_eq!(char_to_byte(t, 99), t.len());
+    }
+}

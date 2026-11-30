@@ -1,0 +1,17 @@
+{
+  "folders": [{ "path": "." }],
+  "build_systems": [
+    {
+      "name": "MarkdownCFG",
+      "cmd": ["cargo", "run"],
+      "working_dir": "$project_path",
+      "file_regex": "^\\s*--> ([^:]+):(\\d+):(\\d+)",
+      "variants": [
+        { "name": "Release", "cmd": ["cargo", "build", "--release"] },
+        { "name": "Run Release", "cmd": ["cargo", "run", "--release"] },
+        { "name": "Test", "cmd": ["cargo", "test"] },
+        { "name": "Clippy", "cmd": ["cargo", "clippy"] }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+# Cargo.toml is Rust's project file - think of it as requirements.txt
+# plus project info in one place. `cargo build` reads this.
+
+[package]
+name = "markdown-cfg"
+version = "0.4.0"
+edition = "2024"
+license = "MIT"
+description = "Markdown CFG: a lightweight Markdown reader/editor for network engineers"
+
+# The program file is MarkdownCFG.exe (MarkdownCFG on Linux).
+[[bin]]
+name = "MarkdownCFG"
+path = "src/main.rs"
+
+[dependencies]
+# eframe = the window + egui GUI toolkit.
+# default-features = false lets us switch off the heavy parts.
+# "glow" uses plain OpenGL instead of the much larger wgpu backend,
+# which keeps the .exe small.
+eframe = { version = "0.37", default-features = false, features = [
+    "default_fonts", # bundled fonts so text always renders
+    "glow",          # lightweight OpenGL renderer
+    "links",         # clicking a link opens your web browser
+    "clipboard",     # copy / paste
+    "x11",           # Linux desktops (X11)
+    "wayland",       # Linux desktops (Wayland)
+    "persistence",   # remember zoom + window size between runs
+] }
+
+# Renders Markdown into egui widgets (uses pulldown-cmark underneath).
+egui_commonmark = "0.26"
+
+# egui_extras holds the image loaders; we register them at startup.
+egui_extras = { version = "0.37", features = ["image", "file"] }
+
+# Which image formats to support. Only the common ones, to stay small.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+
+# Native Open / Save dialogs. On Linux it talks to the desktop portal,
+# so there is no GTK dependency.
+rfd = "0.18"
+
+# Reading/writing the colors file (theme.toml).
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+
+# Build-time only (not part of the program): puts assets/icon.ico into the
+# .exe so Explorer, the taskbar and shortcuts show the icon. Windows only.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"   # MIT
+
+# Release builds: optimize for size and strip debug info.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,22 @@
+# License allow-list for cargo-deny.
+#   Install once:  cargo install cargo-deny
+#   Check:         cargo deny check licenses
+# The check fails if any dependency uses a license not listed here,
+# so nothing GPL-style can sneak into this MIT project.
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+    "BSL-1.0",           # Boost - permissive
+    "Unicode-3.0",       # Unicode data tables - permissive
+    "OFL-1.1",           # bundled egui fonts
+    "Ubuntu-font-1.0",   # bundled egui fonts
+]
+confidence-threshold = 0.8
