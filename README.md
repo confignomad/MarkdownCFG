@@ -1,6 +1,6 @@
 # Markdown CFG
 
-Concept and design by Ron Staples · Vibe programming by Claude AI · First draft: Sunday, November 29, 2026
+First draft: Sunday, November 29, 2026
 
 A lightweight Markdown reader/editor for network engineers.
 Editor on the left, live preview on the right, with syntax highlighting
@@ -242,8 +242,10 @@ IPv4 addresses in the examples and tests are private RFC 1918 ranges
 
 > **Note:** All IPv6 addresses in this project use the documentation prefix `2001:db8::/32` (RFC 3849). They are examples only. Replace them with your own addressing.
 
-## Author
-Concept and design by **Ron Staples**. Vibe programming by Claude AI.
+## Credits
+* **Concept, Design & Testing:** Ron Staples
+* **Built With:** Claude AI
+
 
 ## License
 [MIT](LICENSE) — free to use, modify and distribute, with attribution and no
