@@ -11,8 +11,31 @@ for Cisco, Junos and Bash.
 Written in Rust with [egui](https://github.com/emilk/egui). Runs on Windows
 and Linux (macOS should work but isn't tested). MIT licensed.
 
-## Features (v0.6.0)
+## Download
 
+Ready-made builds come from GitHub, so you don't need Rust installed:
+
+- **Releases:** the [Releases page](https://github.com/confignomad/MarkdownCFG/releases)
+  has `MarkdownCFG.exe` (Windows) and `MarkdownCFG-linux`.
+- **Any commit:** Actions tab > **Build** > *Run workflow*, then download the
+  build from that run.
+
+The Windows `.exe` has the C runtime built in, so it starts on a PC with no
+Visual C++ Redistributable installed - the build checks that every time.
+
+## Features (v0.8.0)
+
+- **Outline panel** (View > Outline panel, remembered): every heading in the document
+  down the left, indented by level. Click one to jump to it - the editor scrolls there
+  and puts the cursor on it. A `#` inside a ` ```bash ` block is a shell comment, not a
+  heading, so it stays out of the list.
+- **Links between your own files:** click `[text](notes.md)` in the preview and that
+  file opens here instead of in the browser. Relative to the file you're in, so
+  `sub/switch.md` works; `http`, `mailto` and `#heading` links still go where they did.
+  A link to a file that isn't there says so in the status bar.
+- **The preview follows the editor:** scroll the editor and the preview keeps pace,
+  showing the same part of the document. Scroll the preview on its own and it stays
+  where you put it.
 - **Three layouts:** Editor only, Split (editor left, live preview right; drag the
   divider, each side keeps at least 25%), or Preview only. Switch with the
   Editor · Split · Preview buttons at the top right, the View menu, or Ctrl+1 / 2 / 3
@@ -242,16 +265,18 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.5.2** | Terminal-style code blocks (indented, near-black, title bar with Copy) in the editor and preview, in both themes; Strikethrough, Clear formatting, checklist, Quote and Note/Warning boxes; List dropdown; Editor / Split / Preview layouts (Ctrl+1/2/3) |
 | **v0.6.0** | Publish check (Tools, Ctrl+Shift+P): public IPv4/IPv6 and secrets, with convert to documentation addresses; ` ```show ` blocks for command output with status colors; Table dropdown (port table, IP plan, Excel/CSV to table); Tools menu |
 | **v0.7.0** | Outline panel (View > Outline panel): the document's headings on the left, click one to jump to it; a link to another local `.md` file opens it here instead of in the browser; `[text][ref]` links work wherever `[ref]:` is defined, even across a code block; a cisco/junos/bash block indented under a list item keeps its colours, title bar and Copy button; both panes go back to the top when a file is opened; wrapped code lines stay inside the block in the editor |
+| **v0.8.0** | The preview scrolls along with the editor, and only draws the pieces on screen - about half the CPU when scrolling a 4,000-line file; images beside the document load on Windows; GitHub builds the Windows `.exe` and the Linux build for you |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
 ### Planned
 
-**Next (v0.8): long documents**
-- Preview scrolls along with the editor *(done)*
-- Preview only draws what's on screen *(done)* - on a 4,000-line file,
-  scrolling costs about half the CPU it used to
-- Faster editing in a long file. Every keystroke lays the whole document out
+**Next (v0.9)**
+- ` ```python ` blocks
+- Export to HTML (and PDF)
+
+**Not planned, but measured:** faster editing in a long file. Every keystroke
+lays the whole document out
   again: about 27 ms on a 4,000-line file. Almost none of that is this app's
   own work - with the font held the same, a file with no Markdown at all costs
   about as much as one with 480 code blocks (1.00s against 1.07s for 40
@@ -272,9 +297,8 @@ so this needs a code-block hook in egui_commonmark, which 0.26 doesn't have.
 the preview measures where each piece lands and works from that.)
 
 **Later / maybe**
-- ` ```python ` blocks
-- Export to HTML (and PDF)
-- Release downloads on GitHub (Windows `.exe` and Linux build)
+- Spell check
+- Remember where you were in each file
 
 ## Note on example addresses
 

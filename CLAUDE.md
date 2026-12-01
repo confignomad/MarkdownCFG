@@ -75,7 +75,10 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.7.0 (see README). v0.7.0 = outline panel, links to local
+- Released: v0.1 → v0.8.0 (see README). v0.8.0 = preview scrolls with the editor
+  and only draws what's on screen, Windows image paths, GitHub builds the .exe
+  (.github/workflows/build.yml - it also fails if the .exe needs vcruntime140).
+  v0.7.0 = outline panel, links to local
   .md files, reference links across blocks, fences indented under a list item,
   both panes back to the top on open. v0.6.0 = publish check, ```show blocks,
   Table dropdown, Tools menu. v0.5.2 = terminal code blocks, new toolbar
