@@ -209,11 +209,36 @@ impl EditorLook {
         self.cache_key = None;
     }
 
-    /// Turn the text into a colored LayoutJob (reusing the last one if
-    /// nothing changed).
-    fn job(&mut self, text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob {
+    /// The laid-out text, re-using the last one whenever nothing has
+    /// changed.
+    ///
+    /// Three things are kept from frame to frame: the colored LayoutJob,
+    /// where the code blocks are, and the finished galley. Scrolling
+    /// changes none of them, so it must not rebuild - or even copy - any
+    /// of it: on a long file, copying the job means copying the whole
+    /// document and every color change in it, every frame.
+    fn galley(
+        &mut self,
+        ui: &egui::Ui,
+        text: &str,
+        mono: bool,
+        theme: &Theme,
+        marks: &Marks,
+        wrap_width: f32,
+    ) -> std::sync::Arc<egui::Galley> {
         let fresh = matches!(&self.cache_key,
             Some(k) if k.text == text && k.mono == mono && k.dark == theme.dark && k.marks == *marks);
+
+        // Same text, same colors, same width as last frame: hand back the
+        // very same galley. This is the scrolling case, and it costs one
+        // text comparison.
+        if fresh
+            && self.galley_width == Some(wrap_width)
+            && let Some(galley) = &self.galley
+        {
+            return galley.clone();
+        }
+
         if !fresh {
             self.job = build_job(text, mono, theme, marks);
             self.blocks = md_style::code_blocks(text)
@@ -222,29 +247,12 @@ impl EditorLook {
                 .collect();
             self.cache_key = Some(LookKey { text: text.to_string(), mono, dark: theme.dark, marks: marks.clone() });
             self.galley = None; // belongs to the old text
-
         }
-        self.job.clone()
-    }
 
-    /// Lay the text out and push the code-block rows in by `CODE_INDENT`.
-    ///
-    /// The indent can't be done while laying out: egui's `leading_space`
-    /// moves the text along inside a paragraph, and a paragraph that wraps
-    /// starts every row after the first back at the left edge - which is how
-    /// a long config line used to spill out of its dark band. Moving the
-    /// finished rows instead indents every row of the line, and because
-    /// egui measures cursors and clicks from the same `row.pos`, selecting
-    /// and clicking still land on the right characters.
-    fn layout(&mut self, ui: &egui::Ui, mut base: LayoutJob, wrap_width: f32) -> std::sync::Arc<egui::Galley> {
-        // Same text and same width as last frame: re-use the copy we made.
-        if self.galley_width == Some(wrap_width)
-            && let Some(galley) = &self.galley {
-            return galley.clone();
-        }
         // Wrap early by the indent, so a row that is pushed in can't then
         // run off the right-hand edge of the pane. Only when there is
         // something to indent: plain prose keeps the full width.
+        let mut base = self.job.clone();
         let room = if self.blocks.is_empty() { 0.0 } else { CODE_INDENT };
         base.wrap.max_width = (wrap_width - room).max(1.0);
         let mut galley = ui.painter().layout_job(base);
@@ -513,10 +521,9 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
             // The layouter is how egui lets us color the text ourselves: it's
             // called with the current text and returns the laid-out "galley".
             let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-                let job = look.job(buf.as_str(), mono, theme, marks);
                 // Not just layout_job: code lines that wrap need their
                 // continuation rows indented onto the band as well.
-                look.layout(ui, job, wrap_width)
+                look.galley(ui, buf.as_str(), mono, theme, marks, wrap_width)
             };
 
             // .show() instead of ui.add() also hands back the laid-out text
