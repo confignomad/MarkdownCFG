@@ -247,19 +247,20 @@ Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~str
 
 ### Planned
 
-**Next (v0.8): the preview in one piece**
-- Preview scrolls along with the editor
-- Faster editing and preview for long files (only redo the work for what changed)
-
-Both need the same thing: a way to draw our own code blocks *inside*
-egui_commonmark, instead of cutting the document up around them.
+**Next (v0.8): long documents**
+- Preview scrolls along with the editor *(done)*
+- Preview only draws what's on screen *(done)* - on a 4,000-line file,
+  scrolling costs about half the CPU it used to
+- Faster editing in a long file: every keystroke re-styles and re-lays out
+  the whole document, about 27 ms on a 4,000-line file
 
 **Known limitation:** the preview draws the document in pieces, one per
 cisco/junos/bash block, so text that carries on in a list item *after* a block
 comes out at the left margin instead of under the bullet, and so does a list
 nested after one. Markdown has no way to say "carry on with the previous item",
 so this needs a code-block hook in egui_commonmark, which 0.26 doesn't have.
-The same split is why the preview can't yet scroll along with the editor.
+(Scrolling in step and skipping off-screen pieces turned out not to need it:
+the preview measures where each piece lands and works from that.)
 
 **Later / maybe**
 - ` ```python ` blocks

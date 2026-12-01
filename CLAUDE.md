@@ -89,6 +89,9 @@ keep it updated with each release.
   needs a code-block hook, which egui_commonmark 0.26 doesn't have. The same split
   blocks scroll sync and `viewport_cache` for long files.
 - Already works via egui_commonmark: tables, task lists, strikethrough.
-- Next (v0.8): scroll sync and speed for long files. Both need a code-block hook
-  in egui_commonmark so the preview can be one viewer instead of one per block.
+- Next (v0.8): scroll sync and preview culling are done, and neither needed the
+  code-block hook: `preview::PreviewState` remembers where each piece landed and
+  both work from that map. Left: typing in a long file re-styles and re-lays out
+  the whole document (~27 ms on 4,000 lines), which would need the editor to lay
+  out only what's visible - egui's TextEdit doesn't do that.
 - Later: python blocks, HTML/PDF export, GitHub release downloads.
