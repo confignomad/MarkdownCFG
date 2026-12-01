@@ -241,20 +241,18 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.5.1** | Softer light theme (gray "paper" tones instead of near-white), darker toolbar buttons with dark labels, darker File · Edit · View row. Older `theme.toml` files get the new light code-block background automatically |
 | **v0.5.2** | Terminal-style code blocks (indented, near-black, title bar with Copy) in the editor and preview, in both themes; Strikethrough, Clear formatting, checklist, Quote and Note/Warning boxes; List dropdown; Editor / Split / Preview layouts (Ctrl+1/2/3) |
 | **v0.6.0** | Publish check (Tools, Ctrl+Shift+P): public IPv4/IPv6 and secrets, with convert to documentation addresses; ` ```show ` blocks for command output with status colors; Table dropdown (port table, IP plan, Excel/CSV to table); Tools menu |
+| **v0.7.0** | Outline panel (View > Outline panel): the document's headings on the left, click one to jump to it; a link to another local `.md` file opens it here instead of in the browser; `[text][ref]` links work wherever `[ref]:` is defined, even across a code block; a cisco/junos/bash block indented under a list item keeps its colours, title bar and Copy button; both panes go back to the top when a file is opened; wrapped code lines stay inside the block in the editor |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
 ### Planned
 
-**Next (v0.7): bigger documents**
-- Outline panel built from the headings, click to jump *(done)*
-- Click a link to another local `.md` file to open it *(done)*
-- `[text][ref]` links work anywhere in the document, wherever `[ref]:` is
-  defined *(done)*
-- A cisco/junos/bash block indented under a list item keeps its colours and
-  Copy button *(done)*
+**Next (v0.8): the preview in one piece**
 - Preview scrolls along with the editor
 - Faster editing and preview for long files (only redo the work for what changed)
+
+Both need the same thing: a way to draw our own code blocks *inside*
+egui_commonmark, instead of cutting the document up around them.
 
 **Known limitation:** the preview draws the document in pieces, one per
 cisco/junos/bash block, so text that carries on in a list item *after* a block

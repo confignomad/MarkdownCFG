@@ -75,7 +75,9 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.6.0 (see README). v0.6.0 = publish check, ```show blocks,
+- Released: v0.1 → v0.7.0 (see README). v0.7.0 = outline panel, links to local
+  .md files, reference links across blocks, fences indented under a list item,
+  both panes back to the top on open. v0.6.0 = publish check, ```show blocks,
   Table dropdown, Tools menu. v0.5.2 = terminal code blocks, new toolbar
   items, Editor/Split/Preview layouts. v0.5.0 = find/replace, light theme,
   color picker, recent files, numbered-list button, Edit menu. v0.5.1 = softer
@@ -87,6 +89,6 @@ keep it updated with each release.
   needs a code-block hook, which egui_commonmark 0.26 doesn't have. The same split
   blocks scroll sync and `viewport_cache` for long files.
 - Already works via egui_commonmark: tables, task lists, strikethrough.
-- Next (v0.7): outline panel, links between local .md files, scroll sync, speed for long
-  files, and the preview-splitting limitation above.
+- Next (v0.8): scroll sync and speed for long files. Both need a code-block hook
+  in egui_commonmark so the preview can be one viewer instead of one per block.
 - Later: python blocks, HTML/PDF export, GitHub release downloads.
