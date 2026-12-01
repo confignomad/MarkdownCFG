@@ -195,6 +195,11 @@ pub struct EditorLook {
     /// Where the fenced code blocks are, as *character* ranges (egui counts
     /// characters), for drawing the dark bands behind them.
     blocks: Vec<Range<usize>>,
+    /// The finished, indented galley and the wrap width it was laid out
+    /// for. Indenting means copying the galley (see `layout`), so keep the
+    /// result and re-use it until the text, the colors or the width change.
+    galley: Option<std::sync::Arc<egui::Galley>>,
+    galley_width: Option<f32>,
 }
 
 impl EditorLook {
@@ -216,8 +221,39 @@ impl EditorLook {
                 .map(|r| format::byte_to_char(text, r.start)..format::byte_to_char(text, r.end))
                 .collect();
             self.cache_key = Some(LookKey { text: text.to_string(), mono, dark: theme.dark, marks: marks.clone() });
+            self.galley = None; // belongs to the old text
+
         }
         self.job.clone()
+    }
+
+    /// Lay the text out and push the code-block rows in by `CODE_INDENT`.
+    ///
+    /// The indent can't be done while laying out: egui's `leading_space`
+    /// moves the text along inside a paragraph, and a paragraph that wraps
+    /// starts every row after the first back at the left edge - which is how
+    /// a long config line used to spill out of its dark band. Moving the
+    /// finished rows instead indents every row of the line, and because
+    /// egui measures cursors and clicks from the same `row.pos`, selecting
+    /// and clicking still land on the right characters.
+    fn layout(&mut self, ui: &egui::Ui, mut base: LayoutJob, wrap_width: f32) -> std::sync::Arc<egui::Galley> {
+        // Same text and same width as last frame: re-use the copy we made.
+        if self.galley_width == Some(wrap_width)
+            && let Some(galley) = &self.galley {
+            return galley.clone();
+        }
+        // Wrap early by the indent, so a row that is pushed in can't then
+        // run off the right-hand edge of the pane. Only when there is
+        // something to indent: plain prose keeps the full width.
+        let room = if self.blocks.is_empty() { 0.0 } else { CODE_INDENT };
+        base.wrap.max_width = (wrap_width - room).max(1.0);
+        let mut galley = ui.painter().layout_job(base);
+        // `make_mut` copies the galley out of egui's cache so we can move
+        // its rows without disturbing the cached original.
+        indent_code_rows(std::sync::Arc::make_mut(&mut galley), &self.blocks);
+        self.galley = Some(galley.clone());
+        self.galley_width = Some(wrap_width);
+        galley
     }
 }
 
@@ -227,6 +263,29 @@ impl EditorLook {
 const CODE_INDENT: f32 = 32.0;
 /// Corner rounding of the dark band behind a code block.
 const BAND_CORNER: u8 = 6;
+
+/// Push every row that belongs to a fenced code block in by `CODE_INDENT`,
+/// so the whole block - including the extra rows a long line wraps onto -
+/// sits on the dark band drawn behind it.
+fn indent_code_rows(galley: &mut egui::Galley, blocks: &[Range<usize>]) {
+    let mut char_at = 0;
+    let mut b = 0; // the block we're looking at
+    let mut widest = galley.rect.max.x;
+    for row in &mut galley.rows {
+        let row_start = char_at;
+        char_at += row.char_count_including_newline().0;
+        // Skip blocks that ended before this row (rows and blocks are in order).
+        while b < blocks.len() && blocks[b].end <= row_start {
+            b += 1;
+        }
+        if b < blocks.len() && blocks[b].start <= row_start {
+            row.pos.x += CODE_INDENT;
+            widest = widest.max(row.rect().right());
+        }
+    }
+    // Keep the galley's own width in step with the rows we moved.
+    galley.rect.max.x = widest;
+}
 
 /// The dark "terminal" bands behind the code blocks, plus a lighter title
 /// strip on each opening ``` line. `origin` is where the text starts on
@@ -346,9 +405,6 @@ fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob 
         // Part of a fenced code block (drawn on a dark band, one tab in)?
         let in_block = matches!(style, Style::Fence | Style::CodeBlock | Style::Config(_));
         let code = in_block || style == Style::InlineCode;
-        // A code line's first piece gets the indent (leading space).
-        let line_start = range.start == 0 || text.as_bytes()[range.start - 1] == b'\n';
-        let indent = if in_block && line_start { CODE_INDENT } else { 0.0 };
         let (mark_bg, current_bg) = if in_block { (band_mark_bg, band_current_bg) } else { (mark_bg, current_bg) };
         let size = match style {
             Style::Heading(1) => TEXT_SIZE * 1.5,
@@ -393,9 +449,10 @@ fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob 
             if let Some(bg) = background {
                 part.background = bg;
             }
-            // The indent goes only before the first part of the line.
-            let leading = if start == range.start { indent } else { 0.0 };
-            job.append(&text[start..end], leading, part);
+            // No leading space: the code indent is applied to the finished
+            // rows instead (see `indent_code_rows`), so that a line which
+            // wraps gets it on every row, not just its first.
+            job.append(&text[start..end], 0.0, part);
             start = end;
         }
     }
@@ -436,9 +493,10 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
             // The layouter is how egui lets us color the text ourselves: it's
             // called with the current text and returns the laid-out "galley".
             let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-                let mut job = look.job(buf.as_str(), mono, theme, marks);
-                job.wrap.max_width = wrap_width;
-                ui.painter().layout_job(job)
+                let job = look.job(buf.as_str(), mono, theme, marks);
+                // Not just layout_job: code lines that wrap need their
+                // continuation rows indented onto the band as well.
+                look.layout(ui, job, wrap_width)
             };
 
             // .show() instead of ui.add() also hands back the laid-out text
