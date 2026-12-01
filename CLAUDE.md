@@ -91,7 +91,11 @@ keep it updated with each release.
 - Already works via egui_commonmark: tables, task lists, strikethrough.
 - Next (v0.8): scroll sync and preview culling are done, and neither needed the
   code-block hook: `preview::PreviewState` remembers where each piece landed and
-  both work from that map. Left: typing in a long file re-styles and re-lays out
-  the whole document (~27 ms on 4,000 lines), which would need the editor to lay
-  out only what's visible - egui's TextEdit doesn't do that.
+  both work from that map. Left: typing in a long file lays the whole
+  document out again (~27 ms on 4,000 lines). Measured: with the font held the
+  same, no-Markdown and 480-code-block files of equal size cost 1.00s vs 1.07s
+  for 40 keystrokes, so our styling (md_style, build_job) is ~7% - optimising it
+  is not worth it. The rest is egui laying out every line; the fix would be to
+  lay out only what's visible, which egui's TextEdit doesn't do. Monospace is
+  ~15% cheaper than the proportional font (1.00s vs 1.17s).
 - Later: python blocks, HTML/PDF export, GitHub release downloads.

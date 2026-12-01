@@ -251,8 +251,17 @@ Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~str
 - Preview scrolls along with the editor *(done)*
 - Preview only draws what's on screen *(done)* - on a 4,000-line file,
   scrolling costs about half the CPU it used to
-- Faster editing in a long file: every keystroke re-styles and re-lays out
-  the whole document, about 27 ms on a 4,000-line file
+- Faster editing in a long file. Every keystroke lays the whole document out
+  again: about 27 ms on a 4,000-line file. Almost none of that is this app's
+  own work - with the font held the same, a file with no Markdown at all costs
+  about as much as one with 480 code blocks (1.00s against 1.07s for 40
+  keystrokes), so the Markdown styling is roughly 7% of it. The rest is egui
+  laying out every line, on screen or not, so the fix is for the editor to lay
+  out only the lines you can see - which egui's text box doesn't do.
+
+> **Tip for very long files:** View > Monospace editor font is cheaper than the
+> proportional one - 1.00s against 1.17s for the same 40 keystrokes - because
+> proportional text takes more work to shape.
 
 **Known limitation:** the preview draws the document in pieces, one per
 cisco/junos/bash block, so text that carries on in a list item *after* a block
