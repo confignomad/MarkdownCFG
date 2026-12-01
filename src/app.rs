@@ -8,7 +8,7 @@
 use crate::colors::{ColorsAction, ColorsWindow};
 use crate::find::{self, FindAction, FindBar};
 use crate::publish::{self, PublishAction, PublishWindow};
-use crate::{about, editor, editor::Action, file_ops, preview, theme::Theme};
+use crate::{about, editor, editor::Action, file_ops, outline, preview, theme::Theme};
 use eframe::egui::{self, ThemePreference};
 use egui_commonmark::CommonMarkCache;
 use std::ops::Range;
@@ -46,6 +46,7 @@ pub struct MdReader {
     publish: PublishWindow,    // Tools > Publish check
     look: editor::EditorLook,  // the editor's Markdown coloring (cached)
     mono: bool,                // View > Monospace editor font
+    outline: bool,             // View > Outline panel (headings on the left)
     recent: Vec<PathBuf>,      // File > Open Recent, newest first
     // Undo for toolbar edits: (text before, text after) for each edit.
     // egui's own undo handles typing; this handles button changes
@@ -109,6 +110,7 @@ impl MdReader {
             publish: PublishWindow::default(),
             look: editor::EditorLook::default(),
             mono: cc.storage.and_then(|s| eframe::get_value(s, "mono")).unwrap_or(false),
+            outline: cc.storage.and_then(|s| eframe::get_value(s, "outline")).unwrap_or(false),
             recent: cc.storage.and_then(|s| eframe::get_value(s, "recent")).unwrap_or_default(),
             format_undo: Vec::new(),
             format_redo: Vec::new(),
@@ -661,6 +663,56 @@ impl MdReader {
         self.refocus = self.refocus.saturating_sub(1);
     }
 
+    /// The outline: every heading in the document, click one to jump to it.
+    ///
+    /// The headings are worked out fresh each frame, so the list follows your
+    /// typing. It is one pass over the lines, which is cheap next to laying
+    /// the text out.
+    fn outline_pane(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Outline").strong());
+        ui.separator();
+
+        let headings = outline::headings(&self.text);
+        if headings.is_empty() {
+            ui.weak("No headings yet");
+            ui.add_space(4.0);
+            ui.weak("Start a line with # to make one.");
+            return;
+        }
+
+        // Collect the click and act on it after the list: the closure below
+        // already has the Ui borrowed.
+        let mut go_to = None;
+        egui::ScrollArea::vertical().id_salt("outline").show(ui, |ui| {
+            for heading in &headings {
+                ui.horizontal(|ui| {
+                    // One step of indent per heading level, so the shape of
+                    // the document shows.
+                    ui.add_space(f32::from(heading.level - 1) * 12.0);
+                    if ui.link(&heading.text).clicked() {
+                        go_to = Some(heading.start);
+                    }
+                });
+            }
+        });
+        if let Some(start) = go_to {
+            self.jump_to(start);
+        }
+    }
+
+    /// Put the cursor at a byte position and scroll the editor to it
+    /// (what clicking a heading in the outline does).
+    fn jump_to(&mut self, start: usize) {
+        // Nothing to scroll in Preview only: show the editor, as Find does.
+        if self.layout == Layout::Preview {
+            self.set_layout(Layout::Split);
+        }
+        self.refocus_selection = Some(editor::select(&self.ctx, &self.text, start..start));
+        self.refocus = 2;
+        self.scroll_to = Some(start..start);
+    }
+
     /// The rendered preview.
     fn preview_pane(&mut self, ui: &mut egui::Ui) {
         let base = file_ops::image_base(self.path.as_deref());
@@ -766,6 +818,8 @@ impl MdReader {
                 }
             }
         });
+        ui.checkbox(&mut self.outline, "Outline panel")
+            .on_hover_text("The document's headings, on the left - click one to jump to it");
         ui.checkbox(&mut self.mono, "Monospace editor font");
         ui.separator();
         if ui.button("Colors...").on_hover_text("Pick the code block colors").clicked() {
@@ -921,6 +975,15 @@ impl eframe::App for MdReader {
         // Search the text again: typing may have moved or removed matches.
         self.update_matches();
 
+        // --- the outline, on the far left of whatever layout is on ---
+        if self.outline {
+            egui::Panel::left("outline_panel")
+                .resizable(true)
+                .default_size(200.0)
+                .size_range(120.0..=400.0)
+                .show(ui, |ui| self.outline_pane(ui));
+        }
+
         // --- the main area: editor, preview, or both side by side ---
         match self.layout {
             Layout::Split => {
@@ -975,6 +1038,7 @@ impl eframe::App for MdReader {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "zoom", &self.ctx.zoom_factor());
         eframe::set_value(storage, "mono", &self.mono);
+        eframe::set_value(storage, "outline", &self.outline);
         eframe::set_value(storage, "theme", &pref_name(self.theme_pref));
         eframe::set_value(storage, "layout", &self.layout.name());
         eframe::set_value(storage, "recent", &self.recent);

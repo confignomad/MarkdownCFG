@@ -16,6 +16,7 @@ mod find;
 mod format;
 mod highlight;
 mod md_style;
+mod outline;
 mod preview;
 mod publish;
 mod show;
