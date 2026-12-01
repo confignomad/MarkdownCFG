@@ -51,7 +51,7 @@ pub fn image_link(image: &Path, doc: Option<&Path>) -> String {
         .and_then(|dir| image.strip_prefix(dir).ok());
     let link = match relative {
         Some(rel) => rel.to_string_lossy().replace('\\', "/"),
-        None => format!("file://{}", image.to_string_lossy().replace('\\', "/")),
+        None => file_url(image),
     };
     if link.contains(' ') { format!("<{link}>") } else { link }
 }
@@ -126,8 +126,25 @@ pub fn recent_label(path: &Path) -> String {
 /// like ![](img/diagram.png) load relative to the .md file.
 pub fn image_base(path: Option<&Path>) -> String {
     match path.and_then(|p| p.parent()) {
-        Some(dir) if !dir.as_os_str().is_empty() => format!("file://{}/", dir.display()),
+        Some(dir) if !dir.as_os_str().is_empty() => format!("{}/", file_url(dir)),
         _ => "file://".to_string(),
+    }
+}
+
+/// A path written as a `file://` URL.
+///
+/// Windows paths use `\` and start with a drive letter (`C:\notes`), but a
+/// URL needs `/`, and the drive has to come after a slash of its own:
+/// `file:///C:/notes`. Without that leading slash egui reads everything
+/// after `file://` as a network share name and looks for `\\C:\notes`,
+/// so images beside the document never load. On Linux the path already
+/// starts with `/`, so it comes out as it always did.
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
     }
 }
 
@@ -220,6 +237,22 @@ mod tests {
         assert_eq!(image_link(Path::new("/tmp/x.png"), Some(doc)), "file:///tmp/x.png");
         assert_eq!(image_link(Path::new("/tmp/x.png"), None), "file:///tmp/x.png");
         assert_eq!(image_link(Path::new("/home/ron/notes/rack photo.png"), Some(doc)), "<rack photo.png>");
+    }
+
+    #[test]
+    fn windows_paths_become_proper_file_urls() {
+        // egui reads anything after file:// that doesn't start with a slash
+        // as a network share, so the drive letter needs one in front of it.
+        assert_eq!(file_url(Path::new(r"C:\Users\ron\notes")), "file:///C:/Users/ron/notes");
+        assert_eq!(file_url(Path::new("/home/ron/notes")), "file:///home/ron/notes");
+        // And the same through the two callers.
+        assert_eq!(
+            image_base(Some(Path::new(r"C:\Users\ron\notes\site.md"))),
+            // On Linux a backslash is an ordinary character, so the whole
+            // thing is one file name with no parent: only the Windows build
+            // splits it. Either way the URL is well formed.
+            if cfg!(windows) { "file:///C:/Users/ron/notes/" } else { "file://" }
+        );
     }
 
     #[test]
