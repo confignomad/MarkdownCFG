@@ -247,12 +247,21 @@ Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~str
 ### Planned
 
 **Next (v0.7): bigger documents**
-- Outline panel built from the headings, click to jump
-- Click a link to another local `.md` file to open it
+- Outline panel built from the headings, click to jump *(done)*
+- Click a link to another local `.md` file to open it *(done)*
+- `[text][ref]` links work anywhere in the document, wherever `[ref]:` is
+  defined *(done)*
+- A cisco/junos/bash block indented under a list item keeps its colours and
+  Copy button *(done)*
 - Preview scrolls along with the editor
 - Faster editing and preview for long files (only redo the work for what changed)
-- Fix: a cisco/junos/bash block indented inside a list item breaks the list in the
-  preview, and `[text][ref]` links don't work across a code block
+
+**Known limitation:** the preview draws the document in pieces, one per
+cisco/junos/bash block, so text that carries on in a list item *after* a block
+comes out at the left margin instead of under the bullet, and so does a list
+nested after one. Markdown has no way to say "carry on with the previous item",
+so this needs a code-block hook in egui_commonmark, which 0.26 doesn't have.
+The same split is why the preview can't yet scroll along with the editor.
 
 **Later / maybe**
 - ` ```python ` blocks

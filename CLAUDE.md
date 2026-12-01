@@ -81,8 +81,11 @@ keep it updated with each release.
   color picker, recent files, numbered-list button, Edit menu. v0.5.1 = softer
   light theme, darker buttons and menu row (shades are constants in theme.rs).
 - Known limitation: the preview splits the document at cisco/junos/bash fences, so
-  an indented fence inside a list item breaks the list and reference links don't
-  resolve across a block. egui_commonmark 0.26 has no code-block hook; fix later.
+  text continuing a list item after a block (and a list nested after one) comes out
+  at the left margin. Reference links across blocks and fences indented under a list
+  item are handled (`preview::link_definitions`, `preview::ListIndent`); the rest
+  needs a code-block hook, which egui_commonmark 0.26 doesn't have. The same split
+  blocks scroll sync and `viewport_cache` for long files.
 - Already works via egui_commonmark: tables, task lists, strikethrough.
 - Next (v0.7): outline panel, links between local .md files, scroll sync, speed for long
   files, and the preview-splitting limitation above.
