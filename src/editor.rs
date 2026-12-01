@@ -471,15 +471,25 @@ pub struct EditorView<'a> {
     pub marks: &'a Marks,
     /// Scroll so this byte range is in view (the current search match).
     pub scroll_to: Option<Range<usize>>,
+    /// Put the view back at the top (a file was just opened).
+    ///
+    /// egui remembers how far each scroll area was scrolled, even across
+    /// runs, so without this a short file opened after a long one would
+    /// show an empty editor: the view would still be a page down, past
+    /// the end of the new text.
+    pub scroll_top: bool,
 }
 
 /// Draw the editor. Returns true if the text changed this frame.
 pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: EditorView) -> bool {
-    let EditorView { theme, mono, refocus, marks, scroll_to } = view;
+    let EditorView { theme, mono, refocus, marks, scroll_to, scroll_top } = view;
 
     let mut changed = false;
-    egui::ScrollArea::vertical()
-        .id_salt("editor")
+    let mut area = egui::ScrollArea::vertical().id_salt("editor");
+    if scroll_top {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area
         .auto_shrink(false)
         // Always show the scroll bar, so it's clear there's more to scroll.
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)

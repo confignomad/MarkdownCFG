@@ -131,6 +131,84 @@ pub fn image_base(path: Option<&Path>) -> String {
     }
 }
 
+/// What a link clicked in the preview points at.
+#[derive(Debug, PartialEq)]
+pub enum Target {
+    /// Another Markdown file on this computer, at this path.
+    File(PathBuf),
+    /// A Markdown file beside the current one - but this document has not
+    /// been saved anywhere yet, so there is no folder to look in.
+    NoFolder,
+    /// A web address, an e-mail, a heading anchor, an image: not ours to open.
+    Elsewhere,
+}
+
+/// Where a link in the preview goes.
+///
+/// `doc` is the file being edited, so a plain `notes.md` means "the one
+/// next to this file".
+pub fn link_target(link: &str, doc: Option<&Path>) -> Target {
+    // Drop #heading and ?query: they say where to look *inside* a file.
+    let link = link.split(['#', '?']).next().unwrap_or("");
+    let link = decode(link);
+
+    // http:, https:, mailto:, file:... - anything with a scheme belongs to
+    // the browser. Two letters or more, so "C:/notes.md" stays a path.
+    let scheme = link.split(':').next().unwrap_or("");
+    let has_scheme = scheme.len() >= 2
+        && scheme.len() < link.len()
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    if link.is_empty() || has_scheme {
+        return Target::Elsewhere;
+    }
+
+    // Only Markdown: a link to a .png or a .pdf isn't something we can show.
+    let markdown = Path::new(&link)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+    if !markdown {
+        return Target::Elsewhere;
+    }
+
+    let link = PathBuf::from(link);
+    if link.is_absolute() {
+        return Target::File(link);
+    }
+    match doc.and_then(|d| d.parent()) {
+        Some(dir) if !dir.as_os_str().is_empty() => Target::File(dir.join(link)),
+        _ => Target::NoFolder,
+    }
+}
+
+/// Turn `%20` and friends back into characters: Markdown links write a
+/// space that way, and the file still has to be found on disk.
+fn decode(link: &str) -> String {
+    let bytes = link.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // One byte, written as "%" and two hex digits.
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push(high * 16 + low);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    // Not valid UTF-8 after decoding: leave the link as it was written.
+    String::from_utf8(out).unwrap_or_else(|_| link.to_string())
+}
+
+/// One hex digit as a number, or None if it isn't one.
+fn hex(c: u8) -> Option<u8> {
+    (c as char).to_digit(16).map(|d| d as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +235,43 @@ mod tests {
         assert_eq!(list.len(), RECENT_MAX);
         assert_eq!(list[0], PathBuf::from("/notes/19.md"));
         assert_eq!(recent_label(Path::new("/docs/site-a/README.md")), "README.md  (site-a)");
+    }
+
+    #[test]
+    fn links_to_local_markdown() {
+        let doc = Path::new("/home/ron/notes/site.md");
+        let at = |link: &str| link_target(link, Some(doc));
+        let file = |p: &str| Target::File(PathBuf::from(p));
+
+        assert_eq!(at("notes.md"), file("/home/ron/notes/notes.md"));
+        assert_eq!(at("sub/notes.md"), file("/home/ron/notes/sub/notes.md"));
+        assert_eq!(at("/elsewhere/notes.md"), file("/elsewhere/notes.md"));
+        assert_eq!(at("NOTES.MD"), file("/home/ron/notes/NOTES.MD"));
+        assert_eq!(at("notes.markdown"), file("/home/ron/notes/notes.markdown"));
+        // A heading in another file: open the file, ignore the heading.
+        assert_eq!(at("notes.md#vlans"), file("/home/ron/notes/notes.md"));
+        // Spaces are written as %20 in a link.
+        assert_eq!(at("core%20switch.md"), file("/home/ron/notes/core switch.md"));
+    }
+
+    #[test]
+    fn links_we_leave_alone() {
+        let doc = Path::new("/home/ron/notes/site.md");
+        let at = |link: &str| link_target(link, Some(doc));
+
+        assert_eq!(at("https://example.com/page.md"), Target::Elsewhere);
+        assert_eq!(at("mailto:someone@example.com"), Target::Elsewhere);
+        assert_eq!(at("#just-a-heading"), Target::Elsewhere);
+        assert_eq!(at("diagram.png"), Target::Elsewhere);
+        assert_eq!(at("notes.txt"), Target::Elsewhere);
+        assert_eq!(at(""), Target::Elsewhere);
+    }
+
+    #[test]
+    fn a_relative_link_needs_a_saved_file() {
+        assert_eq!(link_target("notes.md", None), Target::NoFolder);
+        // An absolute one works even then.
+        assert_eq!(link_target("/notes/a.md", None), Target::File(PathBuf::from("/notes/a.md")));
     }
 
     #[test]

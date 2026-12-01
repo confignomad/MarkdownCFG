@@ -57,6 +57,7 @@ pub struct MdReader {
     find: FindBar,             // the Find / Replace bar above the editor
     marks: editor::Marks,      // search matches, and which one is selected
     scroll_to: Option<Range<usize>>, // scroll the editor to this match (once)
+    scroll_top: bool,          // put the editor back at the top (file just opened)
     last_title: String,        // so we only update the title when it changes
     refocus: u8,               // frames left to pull focus back to the editor
     refocus_selection: Option<egui::text_selection::CCursorRange>, // ...with this selection
@@ -117,6 +118,7 @@ impl MdReader {
             find: FindBar::default(),
             marks: editor::Marks::default(),
             scroll_to: None,
+            scroll_top: false,
             last_title: String::new(),
             refocus: 0,
             refocus_selection: None,
@@ -194,6 +196,49 @@ impl MdReader {
         }
     }
 
+    /// Follow a link the preview was clicked on.
+    ///
+    /// egui collects "open this url" as a command at the end of the frame,
+    /// which the integration would hand to the web browser. A link to
+    /// another Markdown file on this computer is ours: take that command
+    /// out of the list and open the file instead. Everything else - http,
+    /// mailto, a heading anchor - is left in, so it still works as before.
+    fn follow_links(&mut self, ctx: &egui::Context) {
+        let doc = self.path.clone();
+        let mut open = None;
+        let mut unsaved = false;
+        ctx.output_mut(|out| {
+            out.commands.retain(|command| {
+                let egui::OutputCommand::OpenUrl(url) = command else {
+                    return true; // not a link: leave it alone
+                };
+                match file_ops::link_target(&url.url, doc.as_deref()) {
+                    file_ops::Target::File(path) => {
+                        open = Some(path);
+                        false // handled here, don't open a browser
+                    }
+                    file_ops::Target::NoFolder => {
+                        unsaved = true;
+                        false
+                    }
+                    file_ops::Target::Elsewhere => true,
+                }
+            });
+        });
+
+        match open {
+            // Same guard as File > Open Recent: offer to save first.
+            Some(path) if path.exists() => self.request(Pending::OpenPath(path)),
+            Some(path) => {
+                self.status = format!("{} is not there", file_ops::name(&path));
+            }
+            None if unsaved => {
+                self.status = "Save this file first, so links can tell which folder they start from".into();
+            }
+            None => {}
+        }
+    }
+
     /// Add a file to File > Open Recent (but not the colors file).
     fn remember(&mut self, path: &Path) {
         let is_theme = Theme::path().is_some_and(|t| file_ops::same_path(&t, path));
@@ -209,6 +254,7 @@ impl MdReader {
         let top = egui::text::CCursor::new(0);
         self.refocus_selection = Some(egui::text_selection::CCursorRange::one(top));
         self.refocus = 2;
+        self.scroll_top = true; // the cursor alone doesn't move the view
         self.ctx.request_repaint();
     }
 
@@ -656,6 +702,7 @@ impl MdReader {
             refocus,
             marks: &self.marks,
             scroll_to: self.scroll_to.take(), // only scroll once
+            scroll_top: std::mem::take(&mut self.scroll_top),
         };
         if editor::show(ui, &mut self.text, &mut self.look, view) {
             self.dirty = true;
@@ -1021,6 +1068,9 @@ impl eframe::App for MdReader {
         }
         self.about.show(&ctx);
         self.unsaved_prompt(&ctx);
+
+        // A click on a link to another local .md file opens it here.
+        self.follow_links(&ctx);
 
         // Window title last, so it reflects anything done this frame
         // (e.g. a file just opened). Only send it when it changes -
