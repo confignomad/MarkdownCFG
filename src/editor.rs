@@ -480,11 +480,21 @@ pub struct EditorView<'a> {
     pub scroll_top: bool,
 }
 
-/// Draw the editor. Returns true if the text changed this frame.
-pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: EditorView) -> bool {
+/// What the editor did this frame.
+pub struct Shown {
+    /// The text was edited.
+    pub changed: bool,
+    /// Which byte of the text is at the top of the view. The preview
+    /// follows this so the two panes show the same part of the document.
+    pub top: usize,
+}
+
+/// Draw the editor.
+pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: EditorView) -> Shown {
     let EditorView { theme, mono, refocus, marks, scroll_to, scroll_top } = view;
 
     let mut changed = false;
+    let mut top = 0;
     let mut area = egui::ScrollArea::vertical().id_salt("editor");
     if scroll_top {
         area = area.vertical_scroll_offset(0.0);
@@ -527,6 +537,10 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
                 .show(ui);
             let response = output.response.response;
             changed = response.changed();
+            // Which line is at the top of the visible area? `clip_rect` is
+            // what's on screen, `galley_pos` where the text starts, so the
+            // difference is how far into the text we've scrolled.
+            top = top_byte(&output.galley, output.galley_pos.y, ui.clip_rect().top(), text);
 
             // Now fill in the background: the editor color (soft dark gray or
             // off-white), then a dark band behind each code block.
@@ -549,7 +563,24 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
                 }
             }
         });
-    changed
+    Shown { changed, top }
+}
+
+/// The byte of `text` shown at the top of the editor.
+///
+/// Walks the laid-out rows until one reaches the top of the visible area,
+/// counting characters as it goes. Rows are in order, so this stops as
+/// soon as it gets there.
+fn top_byte(galley: &egui::Galley, galley_y: f32, clip_top: f32, text: &str) -> usize {
+    let want = clip_top - galley_y; // how far down the text we are
+    let mut char_at = 0;
+    for row in &galley.rows {
+        if row.rect().bottom() >= want {
+            return format::char_to_byte(text, char_at);
+        }
+        char_at += row.char_count_including_newline().0;
+    }
+    text.len()
 }
 
 /// Apply a toolbar action to the text at the current selection.

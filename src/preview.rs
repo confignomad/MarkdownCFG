@@ -11,6 +11,7 @@
 use crate::highlight::{self, Lang};
 use crate::theme::Theme;
 use eframe::egui::{self, text::LayoutJob, FontId, TextFormat};
+use std::ops::Range;
 use egui_commonmark::{Alert, AlertBundle, CommonMarkCache, CommonMarkViewer};
 
 /// One piece of the document.
@@ -96,6 +97,8 @@ struct Open<'a> {
     tag: &'a str,
     ch: char,
     len: usize,
+    /// Where the opening ``` line begins (the piece starts here).
+    fence_start: usize,
     /// Where the block's text begins.
     body_start: usize,
     /// Indent of the opening fence, taken off each line when it's drawn.
@@ -109,7 +112,7 @@ struct Open<'a> {
 /// The `'a` ("lifetime") tells Rust the pieces point into `text` and
 /// can't outlive it. It lets us avoid copying the text - each Segment
 /// is just a window onto the original.
-pub fn split(text: &str) -> Vec<Segment<'_>> {
+pub fn split(text: &str) -> Vec<(usize, Segment<'_>)> {
     let mut segments = Vec::new();
     let mut md_start = 0; // where the current Markdown piece began
     let mut pos = 0; // byte position of the current line
@@ -126,12 +129,15 @@ pub fn split(text: &str) -> Vec<Segment<'_>> {
             // The closing fence is measured the same way the opening one was.
             if is_closing(parse_fence(line, block.base), block.ch, block.len) {
                 let body = &text[block.body_start..line_start];
-                segments.push(Segment::Code {
-                    lang: Lang::from_tag(block.tag),
-                    tag: block.tag,
-                    body,
-                    indent: block.indent,
-                });
+                segments.push((
+                    block.fence_start,
+                    Segment::Code {
+                        lang: Lang::from_tag(block.tag),
+                        tag: block.tag,
+                        body,
+                        indent: block.indent,
+                    },
+                ));
                 open = None;
                 md_start = pos;
             }
@@ -143,23 +149,34 @@ pub fn split(text: &str) -> Vec<Segment<'_>> {
         list.follow(line);
         if let Some((ch, len, tag, indent)) = parse_fence(line, list.base()) {
             if md_start < line_start {
-                segments.push(Segment::Markdown(&text[md_start..line_start]));
+                segments.push((md_start, Segment::Markdown(&text[md_start..line_start])));
             }
-            open = Some(Open { tag, ch, len, body_start: pos, indent, base: list.base() });
+            open = Some(Open {
+                tag,
+                ch,
+                len,
+                fence_start: line_start,
+                body_start: pos,
+                indent,
+                base: list.base(),
+            });
         }
     }
 
     // Reached the end of the file.
     if let Some(block) = open {
         // Block never closed: show what we have (like GitHub does).
-        segments.push(Segment::Code {
-            lang: Lang::from_tag(block.tag),
-            tag: block.tag,
-            body: &text[block.body_start..],
-            indent: block.indent,
-        });
+        segments.push((
+            block.fence_start,
+            Segment::Code {
+                lang: Lang::from_tag(block.tag),
+                tag: block.tag,
+                body: &text[block.body_start..],
+                indent: block.indent,
+            },
+        ));
     } else if md_start < text.len() {
-        segments.push(Segment::Markdown(&text[md_start..]));
+        segments.push((md_start, Segment::Markdown(&text[md_start..])));
     }
     segments
 }
@@ -213,23 +230,60 @@ fn dedent(code: &str, n: usize) -> String {
     out
 }
 
-/// Draw the whole preview.
+/// Where each piece of the document ended up, from the last time the
+/// preview was drawn.
 ///
-/// `image_base` is the folder of the open file, so `![](img/x.png)`
-/// finds img/x.png next to your .md file.
-pub fn show(
-    ui: &mut egui::Ui,
-    cache: &mut CommonMarkCache,
-    text: &str,
-    theme: &Theme,
-    image_base: &str,
-    // Put the view back at the top (a file was just opened). egui remembers
-    // how far a scroll area was scrolled, even across runs.
-    scroll_top: bool,
-) {
+/// The preview can only be scrolled to a place in the document if we know
+/// where that place ended up on screen, and we only know that *after*
+/// drawing. So the map is measured each frame and used on the next one:
+/// a frame behind, which nobody can see while scrolling.
+#[derive(Default)]
+pub struct PreviewState {
+    /// For each piece: its byte range in the text, and its top and bottom
+    /// in the preview, measured from the top of the whole preview.
+    pieces: Vec<(Range<usize>, Range<f32>)>,
+}
+
+impl PreviewState {
+    /// How far down the preview a byte of the document is, or None if the
+    /// map is empty or doesn't reach that far.
+    fn offset_of(&self, byte: usize) -> Option<f32> {
+        let piece = self.pieces.iter().find(|(source, _)| source.contains(&byte))?;
+        let (source, y) = piece;
+        // Where in the piece the byte falls, 0.0 at its start and 1.0 at
+        // its end, so a long piece of prose scrolls smoothly too.
+        let through = if source.len() > 1 {
+            (byte - source.start) as f32 / (source.len() - 1) as f32
+        } else {
+            0.0
+        };
+        Some(y.start + (y.end - y.start) * through)
+    }
+}
+
+/// What the preview needs each frame, besides the text itself.
+pub struct PreviewView<'a> {
+    pub theme: &'a Theme,
+    /// The folder of the open file, so `![](img/x.png)` finds img/x.png
+    /// next to your .md file.
+    pub image_base: &'a str,
+    /// Put the view back at the top: a file was just opened. egui
+    /// remembers how far a scroll area was scrolled, even across runs.
+    pub scroll_top: bool,
+    /// Scroll so this byte of the document is at the top: the editor has
+    /// been scrolled and the preview is following it. None leaves the
+    /// preview where the reader put it.
+    pub follow: Option<usize>,
+}
+
+/// Draw the whole preview.
+pub fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, view: PreviewView, state: &mut PreviewState) {
+    let PreviewView { theme, image_base, scroll_top, follow } = view;
     let mut area = egui::ScrollArea::vertical().id_salt("preview");
     if scroll_top {
         area = area.vertical_scroll_offset(0.0);
+    } else if let Some(offset) = follow.and_then(|byte| state.offset_of(byte)) {
+        area = area.vertical_scroll_offset(offset);
     }
     area
         .auto_shrink(false)
@@ -244,15 +298,23 @@ pub fn show(
             // Reference links are defined once and used anywhere in the
             // document, so every piece needs the same list of definitions.
             let defs = link_definitions(text);
-            for (i, segment) in split(text).into_iter().enumerate() {
+            let pieces = split(text);
+            // Everything is measured from the top of the preview's content,
+            // which is where the scroll offset is measured from too.
+            let top = ui.min_rect().top();
+            let mut map = Vec::with_capacity(pieces.len());
+
+            for (i, (start, segment)) in pieces.iter().enumerate() {
+                // Each piece runs until the next one starts.
+                let end = pieces.get(i + 1).map_or(text.len(), |(next, _)| *next);
                 // push_id gives each piece its own ID so egui doesn't
                 // mix up widgets from different pieces.
-                ui.push_id(i, |ui| match segment {
+                let drawn = ui.push_id(i, |ui| match segment {
                     Segment::Markdown(md) => {
                         // Definitions render as nothing, so adding them to
                         // the end of a piece only makes its links work.
                         let md = if defs.is_empty() {
-                            std::borrow::Cow::Borrowed(md)
+                            std::borrow::Cow::Borrowed(*md)
                         } else {
                             std::borrow::Cow::Owned(format!("{md}\n\n{defs}"))
                         };
@@ -262,10 +324,13 @@ pub fn show(
                             .show(ui, cache, &md);
                     }
                     Segment::Code { lang, tag, body, indent } => {
-                        code_block(ui, body, lang, tag, theme, indent)
+                        code_block(ui, body, *lang, tag, theme, *indent)
                     }
                 });
+                let rect = drawn.response.rect;
+                map.push((*start..end, rect.top() - top..rect.bottom() - top));
             }
+            *state = PreviewState { pieces: map };
         });
 }
 
@@ -433,7 +498,7 @@ mod tests {
     fn splits_cisco_block_out() {
         let doc = "# Title\n\n```cisco\nhostname R1\n```\n\nAfter\n";
         assert_eq!(
-            split(doc),
+            parts(doc),
             vec![
                 Segment::Markdown("# Title\n\n"),
                 Segment::Code { lang: Some(Lang::Cisco), tag: "cisco", body: "hostname R1\n", indent: 0 },
@@ -442,9 +507,14 @@ mod tests {
         );
     }
 
+    /// The pieces without their offsets, for tests about the pieces.
+    fn parts(doc: &str) -> Vec<Segment<'_>> {
+        split(doc).into_iter().map(|(_, piece)| piece).collect()
+    }
+
     /// Just the tags of the code blocks a document splits into.
     fn blocks(doc: &str) -> Vec<(&str, usize)> {
-        split(doc)
+        parts(doc)
             .into_iter()
             .filter_map(|s| match s {
                 Segment::Code { tag, indent, .. } => Some((tag, indent)),
@@ -470,7 +540,7 @@ mod tests {
         // which egui_commonmark draws itself.
         let doc = "Some text.\n\n    ```cisco\n    hostname R1\n    ```\n";
         assert_eq!(blocks(doc), vec![]);
-        assert!(matches!(split(doc).as_slice(), [Segment::Markdown(_)]));
+        assert!(matches!(parts(doc).as_slice(), [Segment::Markdown(_)]));
     }
 
     #[test]
@@ -491,6 +561,18 @@ mod tests {
         );
         // A line that is less indented than the fence just loses what it has.
         assert_eq!(dedent("  short\n    normal\n", 4), "short\nnormal\n");
+    }
+
+    #[test]
+    fn pieces_say_where_they_start() {
+        // The preview maps these offsets onto the screen to scroll along
+        // with the editor, so they have to line up with the text.
+        let doc = "# Title\n\n```cisco\nhostname R1\n```\n\nAfter\n";
+        let pieces = split(doc);
+        let starts: Vec<usize> = pieces.iter().map(|(start, _)| *start).collect();
+        assert_eq!(starts, vec![0, 9, 34]);
+        assert!(doc[9..].starts_with("```cisco"));
+        assert!(doc[34..].starts_with("\nAfter"));
     }
 
     #[test]
@@ -524,9 +606,9 @@ mod tests {
     fn other_languages_are_plain_code_blocks() {
         // Still drawn as a terminal block, just without colors.
         let doc = "```python\nprint(1)\n```\n";
-        assert_eq!(split(doc), vec![Segment::Code { lang: None, tag: "python", body: "print(1)\n", indent: 0 }]);
+        assert_eq!(parts(doc), vec![Segment::Code { lang: None, tag: "python", body: "print(1)\n", indent: 0 }]);
         let doc = "```\nshow version\n```\n";
-        assert_eq!(split(doc), vec![Segment::Code { lang: None, tag: "", body: "show version\n", indent: 0 }]);
+        assert_eq!(parts(doc), vec![Segment::Code { lang: None, tag: "", body: "show version\n", indent: 0 }]);
     }
 
     #[test]
@@ -535,7 +617,7 @@ mod tests {
         // it's all one plain "markdown" block.
         let doc = "````markdown\n```cisco\nhostname R1\n```\n````\n";
         assert_eq!(
-            split(doc),
+            parts(doc),
             vec![Segment::Code { lang: None, tag: "markdown", body: "```cisco\nhostname R1\n```\n", indent: 0 }]
         );
     }
@@ -544,7 +626,7 @@ mod tests {
     fn junos_and_unclosed_block() {
         let doc = "~~~junos\nset system host-name R2\n";
         assert_eq!(
-            split(doc),
+            parts(doc),
             vec![Segment::Code { lang: Some(Lang::Junos), tag: "junos", body: "set system host-name R2\n", indent: 0 }]
         );
     }

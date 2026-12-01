@@ -61,6 +61,12 @@ pub struct MdReader {
     // pane, because in Editor only or Preview only just one of them draws.
     scroll_top_editor: bool,
     scroll_top_preview: bool,
+    /// Which byte of the text is at the top of the editor, and whether it
+    /// moved this frame - that's when the preview follows along.
+    editor_top: usize,
+    follow_preview: bool,
+    /// Where each piece of the document ended up in the preview last frame.
+    preview_state: preview::PreviewState,
     last_title: String,        // so we only update the title when it changes
     refocus: u8,               // frames left to pull focus back to the editor
     refocus_selection: Option<egui::text_selection::CCursorRange>, // ...with this selection
@@ -123,6 +129,9 @@ impl MdReader {
             scroll_to: None,
             scroll_top_editor: false,
             scroll_top_preview: false,
+            editor_top: 0,
+            follow_preview: false,
+            preview_state: preview::PreviewState::default(),
             last_title: String::new(),
             refocus: 0,
             refocus_selection: None,
@@ -710,9 +719,14 @@ impl MdReader {
             scroll_to: self.scroll_to.take(), // only scroll once
             scroll_top: std::mem::take(&mut self.scroll_top_editor),
         };
-        if editor::show(ui, &mut self.text, &mut self.look, view) {
+        let shown = editor::show(ui, &mut self.text, &mut self.look, view);
+        if shown.changed {
             self.dirty = true;
         }
+        // The preview follows only when the editor actually moved, so the
+        // reader can still scroll the preview on its own.
+        self.follow_preview = shown.top != self.editor_top;
+        self.editor_top = shown.top;
         self.refocus = self.refocus.saturating_sub(1);
     }
 
@@ -769,8 +783,13 @@ impl MdReader {
     /// The rendered preview.
     fn preview_pane(&mut self, ui: &mut egui::Ui) {
         let base = file_ops::image_base(self.path.as_deref());
-        let scroll_top = std::mem::take(&mut self.scroll_top_preview);
-        preview::show(ui, &mut self.cache, &self.text, &self.theme, &base, scroll_top);
+        let view = preview::PreviewView {
+            theme: &self.theme,
+            image_base: &base,
+            scroll_top: std::mem::take(&mut self.scroll_top_preview),
+            follow: self.follow_preview.then_some(self.editor_top),
+        };
+        preview::show(ui, &mut self.cache, &self.text, view, &mut self.preview_state);
     }
 
     /// Switch between Editor only / Split / Preview only.
@@ -1060,6 +1079,8 @@ impl eframe::App for MdReader {
                 egui::CentralPanel::default().show(ui, |ui| self.preview_pane(ui));
             }
         }
+
+        self.follow_preview = false; // one frame only
 
         // --- dialogs (drawn last so they sit on top) ---
         if let Some(action) = self.colors.show(&ctx, &mut self.theme) {
