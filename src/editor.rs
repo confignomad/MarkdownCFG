@@ -26,6 +26,8 @@ pub enum Action {
     Bullets,
     Numbers,
     Checklist,
+    Table(&'static str), // insert this table template
+    TableFromSelection,    // selected Excel / CSV rows -> table
     Quote,
     Callout(&'static str), // "NOTE", "TIP", "IMPORTANT", "WARNING" or "CAUTION"
     Link,
@@ -75,7 +77,13 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
         .on_hover_text("Heading size");
 
         ui.menu_button("```", |ui| {
-            for (label, tag) in [("bash", "bash"), ("cisco", "cisco"), ("junos", "junos"), ("plain", "")] {
+            for (label, tag) in [
+                ("bash", "bash"),
+                ("cisco", "cisco"),
+                ("junos", "junos"),
+                ("show (command output)", "show"),
+                ("plain", ""),
+            ] {
                 if ui.button(label).clicked() {
                     action = Some(Action::Fence(tag));
                 }
@@ -102,6 +110,26 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
         })
         .response
         .on_hover_text("Bullet, numbered or checklist (pick again to remove)");
+
+        // Table templates, or turn rows copied from Excel / CSV into a table.
+        ui.menu_button("Table", |ui| {
+            if ui.button("Port table").on_hover_text("Port / VLAN / Status / Description").clicked() {
+                action = Some(Action::Table(format::PORT_TABLE));
+            }
+            if ui.button("IP plan").on_hover_text("VLAN / Subnet / Gateway / Purpose").clicked() {
+                action = Some(Action::Table(format::IP_PLAN_TABLE));
+            }
+            ui.separator();
+            if ui
+                .button("From selection (Excel / CSV)")
+                .on_hover_text("Paste rows from Excel or a CSV file, select them, then click: the first row becomes the header")
+                .clicked()
+            {
+                action = Some(Action::TableFromSelection);
+            }
+        })
+        .response
+        .on_hover_text("Insert a table");
         // Quote and the GitHub-style callout boxes share one menu.
         ui.menu_button("Quote", |ui| {
             if ui.button("Quote  >").on_hover_text("Click again to remove").clicked() {
@@ -486,6 +514,8 @@ pub fn apply(ctx: &egui::Context, text: &mut String, action: Action) -> CCursorR
         Action::Bullets => format::bullets(text, sel),
         Action::Numbers => format::numbers(text, sel),
         Action::Checklist => format::checklist(text, sel),
+        Action::Table(template) => format::insert_block(text, sel, template),
+        Action::TableFromSelection => format::table_from_selection(text, sel),
         Action::Quote => format::quote(text, sel),
         Action::Callout(kind) => format::callout(text, sel, kind),
         Action::Link => format::link(text, sel),

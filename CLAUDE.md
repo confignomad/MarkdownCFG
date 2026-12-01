@@ -45,7 +45,13 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
   git-ignored). Zoom and window size are saved by eframe persistence.
 - Toolbar actions are pure functions in `src/format.rs` with tests; egui
   plumbing stays in `src/editor.rs`. Editor highlighting lives in `src/md_style.rs`.
-- UI conventions (Ron is big on UX): standard menu order, File · Edit · View on the
+- Publish check (`src/publish.rs`): generic rules only (public IPs, secrets). Never put
+  work- or employer-specific terms in this public app. Its rules mirror
+  `..\_tools\prepush_check.py`; keep them in step.
+- Tests that need public IPs or secret-looking strings build them at run time
+  (`v4([..])`, keyword in a variable), so no literal public address or credential is
+  ever in the source: the pre-push check must stay clean on `.rs` files too.
+- UI conventions (Ron is big on UX): standard menu order, File · Edit · View · Tools on the
   left, Editor · Split · Preview switch + ⓘ at the far right. Don't lock the window size.
   Related toolbar actions share a dropdown (List, Quote) to keep the toolbar short.
 - Layouts (`app::Layout`): text-changing shortcuts are disabled in Preview only.
@@ -69,7 +75,8 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.5.2 (see README). v0.5.2 = terminal code blocks, new toolbar
+- Released: v0.1 → v0.6.0 (see README). v0.6.0 = publish check, ```show blocks,
+  Table dropdown, Tools menu. v0.5.2 = terminal code blocks, new toolbar
   items, Editor/Split/Preview layouts. v0.5.0 = find/replace, light theme,
   color picker, recent files, numbered-list button, Edit menu. v0.5.1 = softer
   light theme, darker buttons and menu row (shades are constants in theme.rs).
@@ -77,8 +84,6 @@ keep it updated with each release.
   an indented fence inside a list item breaks the list and reference links don't
   resolve across a block. egui_commonmark 0.26 has no code-block hook; fix later.
 - Already works via egui_commonmark: tables, task lists, strikethrough.
-- Next (v0.6): publish check (public IPs → flag, IPv6 → 2001:db8::/32), ```show blocks,
-  table template button.
-- v0.7: outline panel, links between local .md files, scroll sync, speed for long
+- Next (v0.7): outline panel, links between local .md files, scroll sync, speed for long
   files, and the preview-splitting limitation above.
 - Later: python blocks, HTML/PDF export, GitHub release downloads.

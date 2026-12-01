@@ -56,6 +56,18 @@ line vty 0 4
 ! SSH also needs: ip domain name, crypto key generate rsa, and a login method
 ```
 
+## Show output blocks
+
+Tag pasted command output with `show` (or `output`): status words stand out:
+
+```show
+CORE-SW1#show ip interface brief
+Interface              IP-Address      OK? Method Status                Protocol
+GigabitEthernet1/0/1   10.1.1.2        YES manual up                    up
+GigabitEthernet1/0/2   unassigned      YES unset  administratively down down
+Vlan100                192.168.100.1   YES NVRAM  up                    up
+```
+
 ## Bash blocks
 
 Tag a code block with `bash` (or `sh` / `shell`) for Linux scripts:

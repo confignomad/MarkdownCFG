@@ -104,6 +104,78 @@ pub fn horizontal_rule(text: &str, sel: Range<usize>) -> Edit {
     Edit { text: out, selection: cursor..cursor }
 }
 
+/// Table templates for the Table button. Example addresses are RFC 1918.
+pub const PORT_TABLE: &str = "| Port | VLAN | Status | Description |\n\
+                              |------|------|--------|-------------|\n\
+                              | Gi1/0/1 | 10 | up | Uplink to CORE-SW1 |\n\
+                              | Gi1/0/2 | 20 | down |  |\n";
+pub const IP_PLAN_TABLE: &str = "| VLAN | Subnet | Gateway | Purpose |\n\
+                                 |------|--------|---------|---------|\n\
+                                 | 10 | 10.10.10.0/24 | 10.10.10.1 | Users |\n\
+                                 | 20 | 10.10.20.0/24 | 10.10.20.1 | Voice |\n";
+
+/// Insert a block (like a table) on its own lines below the cursor's line,
+/// with a blank line before and after it: Markdown needs that, or a table
+/// right under a line of text is read as part of that paragraph, and a
+/// line right under a table becomes one more row.
+pub fn insert_block(text: &str, sel: Range<usize>, block: &str) -> Edit {
+    // After the line the cursor is on, so a line isn't cut in two.
+    let at = text[sel.end..].find('\n').map_or(text.len(), |i| sel.end + i + 1);
+    let before = if at == 0 || text[..at].ends_with("\n\n") {
+        ""
+    } else if text[..at].ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n" // the last line had no line break yet
+    };
+    let after = if at == text.len() || text[at..].starts_with('\n') { "" } else { "\n" };
+    let insert = format!("{before}{block}{after}");
+    let out = format!("{}{insert}{}", &text[..at], &text[at..]);
+    let end = at + before.len() + block.len();
+    Edit { text: out, selection: end..end }
+}
+
+/// Turn selected rows copied from Excel (tab-separated) or a CSV file
+/// (comma-separated) into a Markdown table; the first row becomes the header.
+/// Returns the text unchanged if there's nothing to convert (no selection,
+/// or no tabs or commas to split on).
+pub fn table_from_selection(text: &str, sel: Range<usize>) -> Edit {
+    let unchanged = Edit { text: text.to_string(), selection: sel.clone() };
+    if sel.start == sel.end {
+        return unchanged;
+    }
+    let (start, end) = line_block(text, &sel);
+    let rows: Vec<&str> = text[start..end].lines().filter(|l| !l.trim().is_empty()).collect();
+    // Excel copies use tabs; CSV uses commas.
+    let sep = if rows.iter().any(|r| r.contains('\t')) {
+        '\t'
+    } else if rows.iter().any(|r| r.contains(',')) {
+        ','
+    } else {
+        return unchanged;
+    };
+    // Each cell: trimmed, CSV quotes removed, and any | escaped so it
+    // doesn't start a new column.
+    let cells: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| r.split(sep).map(|c| c.trim().trim_matches('"').replace('|', "\\|")).collect())
+        .collect();
+    let cols = cells.iter().map(Vec::len).max().unwrap_or(0);
+    let line = |row: &Vec<String>| {
+        let padded: Vec<&str> = (0..cols).map(|i| row.get(i).map_or("", String::as_str)).collect();
+        format!("| {} |", padded.join(" | "))
+    };
+    let mut table = vec![line(&cells[0]), format!("|{}", "---|".repeat(cols))];
+    table.extend(cells[1..].iter().map(line));
+
+    // A blank line before the table if there's text right above it.
+    let before = if start == 0 || text[..start].ends_with("\n\n") { "" } else { "\n" };
+    let block = format!("{before}{}", table.join("\n"));
+    let out = format!("{}{block}{}", &text[..start], &text[end..]);
+    let cursor = start + block.len();
+    Edit { text: out, selection: cursor..cursor }
+}
+
 /// Wrap the selection in a fenced code block: ```tag ... ```
 /// With nothing selected, insert an empty block with the cursor inside.
 pub fn fence(text: &str, sel: Range<usize>, tag: &str) -> Edit {
@@ -474,6 +546,32 @@ mod tests {
         let strike = |t: &str, s| wrap(t, s, "~~", "~~", "strikethrough");
         assert_eq!(run("old [vlan] 20", strike), "old ~~[vlan]~~ 20");
         assert_eq!(run("old ~~[vlan]~~ 20", strike), "old [vlan] 20");
+    }
+
+    #[test]
+    fn table_templates() {
+        // Inserted below the cursor's line, with a blank line before it and
+        // after it (a line right under a table would become a table row).
+        let e = insert_block("intro text\nmore", 3..3, PORT_TABLE);
+        assert_eq!(e.text, format!("intro text\n\n{PORT_TABLE}\nmore"));
+        // At the end of a file with no final line break.
+        let e = insert_block("intro", 5..5, IP_PLAN_TABLE);
+        assert_eq!(e.text, format!("intro\n\n{IP_PLAN_TABLE}"));
+    }
+
+    #[test]
+    fn tables_from_excel_and_csv() {
+        // Excel copy: tab-separated, the first row is the header.
+        let t = "Port\tVLAN\tStatus\nGi1/0/1\t10\tup\nGi1/0/2\t20\n";
+        let e = table_from_selection(t, 0..t.len());
+        assert_eq!(e.text, "| Port | VLAN | Status |\n|---|---|---|\n| Gi1/0/1 | 10 | up |\n| Gi1/0/2 | 20 |  |\n");
+        // CSV with quotes, and a | in a cell is escaped.
+        let t = "name,desc\n\"SW1\",\"core | dist\"";
+        let e = table_from_selection(t, 0..t.len());
+        assert_eq!(e.text, "| name | desc |\n|---|---|\n| SW1 | core \\| dist |");
+        // Nothing to split on, or nothing selected: unchanged.
+        assert_eq!(table_from_selection("just text", 0..9).text, "just text");
+        assert_eq!(table_from_selection("a,b", 1..1).text, "a,b");
     }
 
     #[test]

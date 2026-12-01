@@ -38,6 +38,7 @@ pub enum Lang {
     Cisco,
     Junos,
     Bash,
+    Show, // command output (```show or ```output)
 }
 
 impl Lang {
@@ -47,6 +48,7 @@ impl Lang {
             Lang::Cisco => "cisco",
             Lang::Junos => "junos",
             Lang::Bash => "bash",
+            Lang::Show => "show",
         }
     }
 
@@ -60,6 +62,7 @@ impl Lang {
             "cisco" => Some(Lang::Cisco),
             "junos" => Some(Lang::Junos),
             "bash" | "sh" | "shell" => Some(Lang::Bash),
+            "show" | "output" => Some(Lang::Show),
             _ => None,
         }
     }
@@ -98,9 +101,16 @@ pub fn highlight(code: &str, lang: Lang) -> Vec<(String, Kind)> {
 
     // split_inclusive keeps the '\n' on each line, so nothing gets lost.
     for line in code.split_inclusive('\n') {
-        if lang == Lang::Bash {
-            crate::bash::line(line, &mut out);
-            continue;
+        match lang {
+            Lang::Bash => {
+                crate::bash::line(line, &mut out);
+                continue;
+            }
+            Lang::Show => {
+                crate::show::line(line, &mut out);
+                continue;
+            }
+            _ => {}
         }
         if is_comment(line, lang) {
             out.push((line.to_string(), Kind::Comment));
@@ -120,6 +130,7 @@ fn is_comment(line: &str, lang: Lang) -> bool {
         Lang::Cisco => t.starts_with('!'),
         Lang::Junos => t.starts_with('#') || t.starts_with("/*"),
         Lang::Bash => t.starts_with('#'),
+        Lang::Show => false, // output has no comments
     }
 }
 
@@ -212,7 +223,7 @@ fn classify(word: &str, first_word: bool) -> Kind {
     }
 }
 
-fn is_interface(lower: &str) -> bool {
+pub(crate) fn is_interface(lower: &str) -> bool {
     INTERFACE_PREFIXES.iter().any(|prefix| {
         // strip_prefix gives Some(rest) if `lower` starts with `prefix`.
         match lower.strip_prefix(prefix) {

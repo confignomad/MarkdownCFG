@@ -17,6 +17,8 @@ mod format;
 mod highlight;
 mod md_style;
 mod preview;
+mod publish;
+mod show;
 mod theme;
 
 /// The one-word name: used for the settings folder and the app id.

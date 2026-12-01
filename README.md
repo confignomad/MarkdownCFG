@@ -11,7 +11,7 @@ for Cisco, Junos and Bash.
 Written in Rust with [egui](https://github.com/emilk/egui). Runs on Windows
 and Linux (macOS should work but isn't tested). MIT licensed.
 
-## Features (v0.5.2)
+## Features (v0.6.0)
 
 - **Three layouts:** Editor only, Split (editor left, live preview right; drag the
   divider, each side keeps at least 25%), or Preview only. Switch with the
@@ -23,7 +23,8 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 - **Formatting toolbar:** **B**old, *I*talic, ~~S~~trikethrough, `<>` inline code,
   **Aa** heading sizes, **```** code fence (bash / cisco / junos / plain), **—** horizontal
   line, **List** (bullets, numbered with nested lists counting separately, or checkboxes:
-  type an `x` in the brackets to tick one), **Quote** (a `>` quote, or a
+  type an `x` in the brackets to tick one), **Table** (a port table or IP plan template,
+  or turn rows pasted from Excel or a CSV file into a table), **Quote** (a `>` quote, or a
   Note / Tip / Important / Warning / Caution box), **Link**,
   **Image** (pick a file; saved as a relative path when it's in the same folder tree as your .md),
   and **Clear** (removes bold, italic, strikethrough and `code` from the selection, or from
@@ -37,6 +38,14 @@ and Linux (macOS should work but isn't tested). MIT licensed.
   background with a title bar (the language and a Copy button), in both the editor and the
   preview, and in both the dark and light theme. Only the display is indented: the file
   stays standard Markdown that GitHub shows the same way.
+- **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
+  public IPv4 and IPv6 address and every password or secret (enable secret, username ...
+  secret, snmp-server community, key 7, Junos hashes, `password=...`, private keys), with
+  its line and a **Go to** button. Secret values are never shown. Public IPv6 converts to
+  `2001:db8::/32` (subnet and host kept); public IPv4 converts to `192.0.2.x`,
+  `198.51.100.x` and `203.0.113.x`, one per /24, keeping the last octet. Convert one or
+  all; Ctrl+Z undoes it. Private, CGNAT, loopback, link-local, multicast and
+  documentation addresses, masks and wildcards are skipped.
 - **Find and replace** (Ctrl+F / Ctrl+H, or the Edit menu): a bar above the editor with
   "3 of 12" counting, every match highlighted, Match case, Replace and Replace all
   (Ctrl+Z undoes a Replace all). Text selected when you press Ctrl+F is searched for.
@@ -57,6 +66,10 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 - ` ```cisco ` blocks: IOS, IOS-XE, NX-OS and ASA
 - ` ```junos ` blocks: set style and brace style
 - ` ```bash ` blocks (also `sh`, `shell`): keywords, commands, `$VARIABLES`, "strings", `--flags`, comments
+- ` ```show ` blocks (also `output`) for pasted command output: the prompt and command stand
+  out, interfaces and addresses are colored, and status words too: up / connected /
+  established / FULL in the permit color, down / notconnect / err-disabled /
+  administratively down / Idle in the deny color
 - Copy button on each code block (copies just the config)
 - Note / Tip / Important / Warning / Caution boxes (GitHub `> [!WARNING]` style)
 - Highlight colors you can change with View > Colors... or in `theme.toml`
@@ -74,6 +87,7 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 | Ctrl+Space | Clear formatting |
 | Ctrl+Z / Ctrl+Y | Undo / Redo |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Editor only / Split / Preview only |
+| Ctrl+Shift+P | Publish check |
 | Ctrl+F / Ctrl+H | Find / Find and replace |
 | Enter or F3 / Shift+Enter or Shift+F3 | Next / previous match |
 | Esc | Close the find bar |
@@ -201,6 +215,8 @@ assets/           app icon (icon.ico, PNGs, SVG masters)
 src/preview.rs    right pane; splits out cisco/junos/bash blocks (+ tests)
 src/highlight.rs  the cisco/junos highlighter (+ tests)
 src/bash.rs       the bash highlighter (+ tests)
+src/show.rs       the ```show (command output) highlighter (+ tests)
+src/publish.rs    Tools > Publish check: public IPs and secrets (+ tests)
 src/theme.rs      loads theme.toml colors (+ tests)
 src/file_ops.rs   open/save dialogs, line endings, recent files (+ tests)
 src/find.rs       find and replace: search functions (+ tests) and the find bar
@@ -224,18 +240,13 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.5.0** | Find & replace (Ctrl+F / Ctrl+H), light theme with a Dark / Light / Follow system switch, color picker (View > Colors...), File > Open Recent, numbered-list button, Edit menu |
 | **v0.5.1** | Softer light theme (gray "paper" tones instead of near-white), darker toolbar buttons with dark labels, darker File · Edit · View row. Older `theme.toml` files get the new light code-block background automatically |
 | **v0.5.2** | Terminal-style code blocks (indented, near-black, title bar with Copy) in the editor and preview, in both themes; Strikethrough, Clear formatting, checklist, Quote and Note/Warning boxes; List dropdown; Editor / Split / Preview layouts (Ctrl+1/2/3) |
+| **v0.6.0** | Publish check (Tools, Ctrl+Shift+P): public IPv4/IPv6 and secrets, with convert to documentation addresses; ` ```show ` blocks for command output with status colors; Table dropdown (port table, IP plan, Excel/CSV to table); Tools menu |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
 ### Planned
 
-**Next (v0.6): network-engineer tools**
-- **Publish check:** flag public IP addresses in the open document, and offer to convert
-  public IPv6 to `2001:db8::/32` documentation addresses before sharing
-- ` ```show ` blocks for command output (`show ip int brief`, `show interfaces`...)
-- Toolbar button for a table template (port / VLAN / status)
-
-**v0.7: bigger documents**
+**Next (v0.7): bigger documents**
 - Outline panel built from the headings, click to jump
 - Click a link to another local `.md` file to open it
 - Preview scrolls along with the editor

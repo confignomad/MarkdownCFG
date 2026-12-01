@@ -7,6 +7,7 @@
 
 use crate::colors::{ColorsAction, ColorsWindow};
 use crate::find::{self, FindAction, FindBar};
+use crate::publish::{self, PublishAction, PublishWindow};
 use crate::{about, editor, editor::Action, file_ops, preview, theme::Theme};
 use eframe::egui::{self, ThemePreference};
 use egui_commonmark::CommonMarkCache;
@@ -42,6 +43,7 @@ pub struct MdReader {
     allow_close: bool,         // true once it's OK to close the window
     about: about::AboutWindow, // the About window (opened with the ⓘ button)
     colors: ColorsWindow,      // View > Colors... (color picker)
+    publish: PublishWindow,    // Tools > Publish check
     look: editor::EditorLook,  // the editor's Markdown coloring (cached)
     mono: bool,                // View > Monospace editor font
     recent: Vec<PathBuf>,      // File > Open Recent, newest first
@@ -104,6 +106,7 @@ impl MdReader {
             allow_close: false,
             about: about::AboutWindow::default(),
             colors: ColorsWindow::default(),
+            publish: PublishWindow::default(),
             look: editor::EditorLook::default(),
             mono: cc.storage.and_then(|s| eframe::get_value(s, "mono")).unwrap_or(false),
             recent: cc.storage.and_then(|s| eframe::get_value(s, "recent")).unwrap_or_default(),
@@ -294,8 +297,12 @@ impl MdReader {
             }
             other => other,
         };
+        let to_table = matches!(action, Action::TableFromSelection);
         let before = self.text.clone();
         self.refocus_selection = Some(editor::apply(&self.ctx, &mut self.text, action));
+        if to_table && self.text == before {
+            self.status = "Table from selection: select rows copied from Excel (tabs) or a CSV file (commas) first".into();
+        }
         // Ask for editor focus over the next 2 frames: a menu that just
         // closed can grab focus back for one frame.
         self.refocus = 2;
@@ -478,6 +485,9 @@ impl MdReader {
         if pressed(ctrl(Key::N)) {
             self.request(Pending::New);
         }
+        if pressed(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::P)) {
+            self.publish.open = true;
+        }
         // Ctrl+1 / 2 / 3: Editor only, Split, Preview only.
         for (key, layout) in [(Key::Num1, Layout::Editor), (Key::Num2, Layout::Split), (Key::Num3, Layout::Preview)] {
             if pressed(ctrl(key)) {
@@ -584,6 +594,40 @@ impl MdReader {
             Some(_) => self.pending = None,
             None => {}
         }
+    }
+
+    // ----- publish check -------------------------------------------------
+
+    /// What the Publish check window asked for.
+    fn publish_action(&mut self, action: PublishAction, findings: &[publish::Finding]) {
+        match action {
+            PublishAction::GoTo(range) => {
+                // Show it in the editor, selected.
+                if self.layout == Layout::Preview {
+                    self.set_layout(Layout::Split);
+                }
+                self.find.open = false;
+                self.refocus_selection = Some(editor::select(&self.ctx, &self.text, range.clone()));
+                self.refocus = 2;
+                self.scroll_to = Some(range);
+            }
+            PublishAction::Convert(i) => {
+                // Just that one: it's the finding at that spot in the text.
+                let Some(range) = findings.get(i).map(|f| f.range.clone()) else { return };
+                self.convert_addresses(findings, |f| f.range == range);
+            }
+            PublishAction::ConvertAllV6 => self.convert_addresses(findings, |f| f.kind == publish::Kind::PublicV6),
+            PublishAction::ConvertAllV4 => self.convert_addresses(findings, |f| f.kind == publish::Kind::PublicV4),
+        }
+    }
+
+    /// Swap the chosen public addresses for documentation addresses
+    /// (one undo step: Ctrl+Z puts them all back).
+    fn convert_addresses(&mut self, findings: &[publish::Finding], pick: impl Fn(&publish::Finding) -> bool) {
+        let (text, n) = publish::convert(&self.text, findings, pick);
+        let before = std::mem::replace(&mut self.text, text);
+        self.record_edit(before);
+        self.status = format!("Converted {n} address{} to documentation ranges (Ctrl+Z undoes it)", if n == 1 { "" } else { "es" });
     }
 
     // ----- the two panes ---------------------------------------------------
@@ -842,6 +886,12 @@ impl eframe::App for MdReader {
                 ui.menu_button("File", |ui| self.file_menu(ui));
                 ui.menu_button("Edit", |ui| self.edit_menu(ui));
                 ui.menu_button("View", |ui| self.view_menu(ui));
+                ui.menu_button("Tools", |ui| {
+                    let item = egui::Button::new("Publish check...").shortcut_text("Ctrl+Shift+P");
+                    if ui.add(item).on_hover_text("Find public IPs and secrets before sharing").clicked() {
+                        self.publish.open = true;
+                    }
+                });
                 // ⓘ at the far right: one click opens the About window.
                 // Right side, from the far right: ⓘ, then Preview / Split / Editor.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -897,6 +947,14 @@ impl eframe::App for MdReader {
         // --- dialogs (drawn last so they sit on top) ---
         if let Some(action) = self.colors.show(&ctx, &mut self.theme) {
             self.colors_action(action);
+        }
+        if self.publish.open {
+            // Scan fresh each frame while the window is open, so the list
+            // follows your edits.
+            let findings = publish::scan(&self.text);
+            if let Some(action) = self.publish.show(&ctx, &self.text, &findings) {
+                self.publish_action(action, &findings);
+            }
         }
         self.about.show(&ctx);
         self.unsaved_prompt(&ctx);
