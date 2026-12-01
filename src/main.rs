@@ -10,6 +10,7 @@ mod about;
 mod app;
 mod bash;
 mod colors;
+mod data;
 mod editor;
 mod file_ops;
 mod find;

@@ -82,6 +82,8 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
                 ("cisco", "cisco"),
                 ("junos", "junos"),
                 ("show (command output)", "show"),
+                ("yaml", "yaml"),
+                ("json", "json"),
                 ("plain", ""),
             ] {
                 if ui.button(label).clicked() {

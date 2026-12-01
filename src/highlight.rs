@@ -39,6 +39,8 @@ pub enum Lang {
     Junos,
     Bash,
     Show, // command output (```show or ```output)
+    Yaml, // inventories, playbooks, API output
+    Json,
 }
 
 impl Lang {
@@ -49,6 +51,8 @@ impl Lang {
             Lang::Junos => "junos",
             Lang::Bash => "bash",
             Lang::Show => "show",
+            Lang::Yaml => "yaml",
+            Lang::Json => "json",
         }
     }
 
@@ -63,6 +67,8 @@ impl Lang {
             "junos" => Some(Lang::Junos),
             "bash" | "sh" | "shell" => Some(Lang::Bash),
             "show" | "output" => Some(Lang::Show),
+            "yaml" | "yml" => Some(Lang::Yaml),
+            "json" => Some(Lang::Json),
             _ => None,
         }
     }
@@ -110,6 +116,14 @@ pub fn highlight(code: &str, lang: Lang) -> Vec<(String, Kind)> {
                 crate::show::line(line, &mut out);
                 continue;
             }
+            Lang::Yaml => {
+                crate::data::yaml_line(line, &mut out);
+                continue;
+            }
+            Lang::Json => {
+                crate::data::json_line(line, &mut out);
+                continue;
+            }
             _ => {}
         }
         if is_comment(line, lang) {
@@ -131,6 +145,9 @@ fn is_comment(line: &str, lang: Lang) -> bool {
         Lang::Junos => t.starts_with('#') || t.starts_with("/*"),
         Lang::Bash => t.starts_with('#'),
         Lang::Show => false, // output has no comments
+        // These two never reach here: highlight() hands their lines
+        // straight to data.rs, which finds their comments itself.
+        Lang::Yaml | Lang::Json => false,
     }
 }
 
