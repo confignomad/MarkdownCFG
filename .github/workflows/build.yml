@@ -1,0 +1,108 @@
+# Builds MarkdownCFG for Windows and Linux on GitHub's machines, so you can
+# download a ready-made program without compiling it yourself.
+#
+# Two ways to start it:
+#   - Actions tab > "Build" > "Run workflow": the builds appear at the bottom
+#     of the run page, under Artifacts.
+#   - Push a tag that starts with v (git tag v0.7.0 && git push origin v0.7.0):
+#     the same builds are attached to a GitHub Release as well.
+#
+# Only GitHub's own actions are used here, and Rust is already installed on
+# their machines, so nothing is pulled in from anyone else.
+
+name: Build
+
+on:
+  workflow_dispatch: # the "Run workflow" button
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # needed to create the Release on a tag
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false # if one system fails, still finish the other
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            built: target/release/MarkdownCFG.exe
+            upload: MarkdownCFG-windows
+          - name: Linux
+            os: ubuntu-latest
+            built: target/release/MarkdownCFG
+            upload: MarkdownCFG-linux
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # egui needs the X11/Wayland and OpenGL headers to build on Linux.
+      # Windows needs nothing extra.
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libxkbcommon-dev libwayland-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
+
+      - name: Show the toolchain
+        run: rustc --version && cargo --version
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Build
+        run: cargo build --release
+
+      # The .exe must carry the C runtime inside it (.cargo/config.toml sets
+      # +crt-static), so it starts on a PC with no Visual C++ Redistributable.
+      # A DLL the program needs is written into the file as plain text, so
+      # looking for the name is enough - no extra tools required.
+      - name: The .exe must not need the Visual C++ runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe   = "target/release/MarkdownCFG.exe"
+          $text  = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+          $wants = @("VCRUNTIME140", "api-ms-win-crt", "MSVCP140") |
+                   Where-Object { $text -match $_ }
+          if ($wants) {
+            Write-Error "The .exe still needs: $($wants -join ', '). Check that RUSTFLAGS isn't overriding .cargo/config.toml."
+            exit 1
+          }
+          Write-Host "Good: the C runtime is built in."
+
+      - name: Keep the build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.upload }}
+          path: ${{ matrix.built }}
+          if-no-files-found: error
+
+  # Only on a tag: put both builds on a Release page people can download from.
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: builds
+
+      - name: Attach the builds to the Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mv builds/MarkdownCFG-windows/MarkdownCFG.exe MarkdownCFG.exe
+          mv builds/MarkdownCFG-linux/MarkdownCFG MarkdownCFG-linux
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes \
+            MarkdownCFG.exe MarkdownCFG-linux
