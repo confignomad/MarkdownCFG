@@ -159,11 +159,12 @@ fn about_tab(ui: &mut egui::Ui) {
             ui.label(v);
             ui.end_row();
         };
-        row(ui, "Concept and design", "Ron Staples");
-        row(ui, "Vibe programming", "Claude AI");
+        // Same wording as the README's Credits section.
+        row(ui, "Concept, design & testing", "Ron Staples");
+        row(ui, "Built with", "Claude AI");
         row(ui, "First draft", FIRST_DRAFT);
         row(ui, "Version", VERSION);
-        row(ui, "Built with", &format!("Rust {RUST_VERSION}"));
+        row(ui, "Rust", RUST_VERSION);
         row(ui, "License", LICENSE_NAME);
         ui.strong("GitHub");
         ui.hyperlink_to("github.com/confignomad/MarkdownCFG", GITHUB);
