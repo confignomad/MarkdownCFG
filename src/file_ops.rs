@@ -303,8 +303,14 @@ mod tests {
     #[test]
     fn a_relative_link_needs_a_saved_file() {
         assert_eq!(link_target("notes.md", None), Target::NoFolder);
-        // An absolute one works even then.
-        assert_eq!(link_target("/notes/a.md", None), Target::File(PathBuf::from("/notes/a.md")));
+        // An absolute one works even then. What counts as absolute differs:
+        // on Windows a path needs a drive letter, so "/notes/a.md" there is
+        // relative to the current drive and we still can't place it.
+        let absolute = if cfg!(windows) { r"C:\notes\a.md" } else { "/notes/a.md" };
+        assert_eq!(link_target(absolute, None), Target::File(PathBuf::from(absolute)));
+        if cfg!(windows) {
+            assert_eq!(link_target("/notes/a.md", None), Target::NoFolder);
+        }
     }
 
     #[test]
