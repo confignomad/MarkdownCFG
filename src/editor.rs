@@ -415,9 +415,15 @@ fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob 
         let code = in_block || style == Style::InlineCode;
         let (mark_bg, current_bg) = if in_block { (band_mark_bg, band_current_bg) } else { (mark_bg, current_bg) };
         let size = match style {
-            Style::Heading(1) => TEXT_SIZE * 1.5,
-            Style::Heading(2) => TEXT_SIZE * 1.3,
-            Style::Heading(3) => TEXT_SIZE * 1.15,
+            // Six levels, each smaller than the last. Without the last
+            // three, #### ##### and ###### all came out at body size and
+            // looked the same as each other.
+            Style::Heading(1) => TEXT_SIZE * 1.6,
+            Style::Heading(2) => TEXT_SIZE * 1.4,
+            Style::Heading(3) => TEXT_SIZE * 1.25,
+            Style::Heading(4) => TEXT_SIZE * 1.15,
+            Style::Heading(5) => TEXT_SIZE * 1.07,
+            Style::Heading(6) => TEXT_SIZE,
             _ if code => CODE_SIZE,
             _ => TEXT_SIZE,
         };

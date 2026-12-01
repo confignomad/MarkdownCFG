@@ -97,6 +97,7 @@ impl MdReader {
             .and_then(|s| eframe::get_value::<String>(s, "theme"))
             .map_or(ThemePreference::Dark, |name| pref_from_name(&name));
         cc.egui_ctx.set_theme(theme_pref);
+        heading_sizes(&cc.egui_ctx);
 
         let (theme, status) = Theme::load();
         let mut app = MdReader {
@@ -905,6 +906,24 @@ impl MdReader {
             self.reload_colors();
         }
     }
+}
+
+/// Spread the preview's heading sizes out.
+///
+/// egui_commonmark puts every heading between the Body and Heading sizes
+/// of the egui style: `# ` gets Heading, and the rest are fractions of the
+/// gap down to Body. egui ships with 12.5 and 18, so the whole range is
+/// 5.5 points and `#`, `##`, `###` and `####` all come out within a few
+/// points of each other - you can't tell which level you picked. A taller
+/// Heading size opens the gap up. Nothing else in the app uses this style.
+fn heading_sizes(ctx: &egui::Context) {
+    // Both themes: egui keeps a separate style for dark and light, and
+    // View > Theme switches between them.
+    ctx.all_styles_mut(|style| {
+        if let Some(font) = style.text_styles.get_mut(&egui::TextStyle::Heading) {
+            font.size = 28.0;
+        }
+    });
 }
 
 /// What the main area shows: the editor, the preview, or both side by side.
