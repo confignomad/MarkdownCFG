@@ -658,3 +658,38 @@ mod tests {
         assert!(split("").is_empty());
     }
 }
+
+#[cfg(test)]
+mod timing {
+    /// Not a test of behaviour: prints what the two whole-document scans
+    /// cost on every frame, so that a decision to cache them is based on a
+    /// number. On a 4,000-line file they came to 1.5% of one core at 60
+    /// frames a second, which is why they are not cached. Run with:
+    ///
+    ///   MDCFG_DOC=big.md cargo test --release timing -- --nocapture --ignored
+    #[test]
+    #[ignore]
+    fn per_frame_scans() {
+        let path = std::env::var("MDCFG_DOC").expect("set MDCFG_DOC to a .md file");
+        let text = std::fs::read_to_string(path).unwrap();
+        let rounds = 200;
+
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            std::hint::black_box(super::split(std::hint::black_box(&text)));
+        }
+        let split = start.elapsed() / rounds;
+
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            std::hint::black_box(super::link_definitions(std::hint::black_box(&text)));
+        }
+        let defs = start.elapsed() / rounds;
+
+        println!("document: {} bytes, {} lines", text.len(), text.lines().count());
+        println!("  split():            {split:?} per call");
+        println!("  link_definitions(): {defs:?} per call");
+        println!("  both, at 60 fps:    {:.1}% of one core",
+                 (split + defs).as_secs_f64() * 60.0 * 100.0);
+    }
+}

@@ -65,6 +65,9 @@ pub struct MdReader {
     /// moved this frame - that's when the preview follows along.
     editor_top: usize,
     follow_preview: bool,
+    /// View > Preview follows the editor. Off leaves the two panes to be
+    /// scrolled on their own.
+    sync_scroll: bool,
     /// Where each piece of the document ended up in the preview last frame.
     preview_state: preview::PreviewState,
     last_title: String,        // so we only update the title when it changes
@@ -132,6 +135,7 @@ impl MdReader {
             scroll_top_preview: false,
             editor_top: 0,
             follow_preview: false,
+            sync_scroll: cc.storage.and_then(|s| eframe::get_value(s, "sync_scroll")).unwrap_or(true),
             preview_state: preview::PreviewState::default(),
             last_title: String::new(),
             refocus: 0,
@@ -788,7 +792,7 @@ impl MdReader {
             theme: &self.theme,
             image_base: &base,
             scroll_top: std::mem::take(&mut self.scroll_top_preview),
-            follow: self.follow_preview.then_some(self.editor_top),
+            follow: (self.follow_preview && self.sync_scroll).then_some(self.editor_top),
         };
         preview::show(ui, &mut self.cache, &self.text, view, &mut self.preview_state);
     }
@@ -892,6 +896,8 @@ impl MdReader {
                 }
             }
         });
+        ui.checkbox(&mut self.sync_scroll, "Preview follows the editor")
+            .on_hover_text("Scrolling the editor scrolls the preview to the same place");
         ui.checkbox(&mut self.outline, "Outline panel")
             .on_hover_text("The document's headings, on the left - click one to jump to it");
         ui.checkbox(&mut self.mono, "Monospace editor font");
@@ -1136,6 +1142,7 @@ impl eframe::App for MdReader {
         eframe::set_value(storage, "zoom", &self.ctx.zoom_factor());
         eframe::set_value(storage, "mono", &self.mono);
         eframe::set_value(storage, "outline", &self.outline);
+        eframe::set_value(storage, "sync_scroll", &self.sync_scroll);
         eframe::set_value(storage, "theme", &pref_name(self.theme_pref));
         eframe::set_value(storage, "layout", &self.layout.name());
         eframe::set_value(storage, "recent", &self.recent);
