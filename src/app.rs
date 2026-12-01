@@ -57,7 +57,10 @@ pub struct MdReader {
     find: FindBar,             // the Find / Replace bar above the editor
     marks: editor::Marks,      // search matches, and which one is selected
     scroll_to: Option<Range<usize>>, // scroll the editor to this match (once)
-    scroll_top: bool,          // put the editor back at the top (file just opened)
+    // Put each pane back at the top (a file was just opened). One flag per
+    // pane, because in Editor only or Preview only just one of them draws.
+    scroll_top_editor: bool,
+    scroll_top_preview: bool,
     last_title: String,        // so we only update the title when it changes
     refocus: u8,               // frames left to pull focus back to the editor
     refocus_selection: Option<egui::text_selection::CCursorRange>, // ...with this selection
@@ -118,7 +121,8 @@ impl MdReader {
             find: FindBar::default(),
             marks: editor::Marks::default(),
             scroll_to: None,
-            scroll_top: false,
+            scroll_top_editor: false,
+            scroll_top_preview: false,
             last_title: String::new(),
             refocus: 0,
             refocus_selection: None,
@@ -254,7 +258,9 @@ impl MdReader {
         let top = egui::text::CCursor::new(0);
         self.refocus_selection = Some(egui::text_selection::CCursorRange::one(top));
         self.refocus = 2;
-        self.scroll_top = true; // the cursor alone doesn't move the view
+        // The cursor alone doesn't move either view.
+        self.scroll_top_editor = true;
+        self.scroll_top_preview = true;
         self.ctx.request_repaint();
     }
 
@@ -702,7 +708,7 @@ impl MdReader {
             refocus,
             marks: &self.marks,
             scroll_to: self.scroll_to.take(), // only scroll once
-            scroll_top: std::mem::take(&mut self.scroll_top),
+            scroll_top: std::mem::take(&mut self.scroll_top_editor),
         };
         if editor::show(ui, &mut self.text, &mut self.look, view) {
             self.dirty = true;
@@ -763,7 +769,8 @@ impl MdReader {
     /// The rendered preview.
     fn preview_pane(&mut self, ui: &mut egui::Ui) {
         let base = file_ops::image_base(self.path.as_deref());
-        preview::show(ui, &mut self.cache, &self.text, &self.theme, &base);
+        let scroll_top = std::mem::take(&mut self.scroll_top_preview);
+        preview::show(ui, &mut self.cache, &self.text, &self.theme, &base, scroll_top);
     }
 
     /// Switch between Editor only / Split / Preview only.

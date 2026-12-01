@@ -106,9 +106,21 @@ fn is_closing(fence: Option<(char, usize, &str)>, open: (char, usize)) -> bool {
 ///
 /// `image_base` is the folder of the open file, so `![](img/x.png)`
 /// finds img/x.png next to your .md file.
-pub fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, theme: &Theme, image_base: &str) {
-    egui::ScrollArea::vertical()
-        .id_salt("preview")
+pub fn show(
+    ui: &mut egui::Ui,
+    cache: &mut CommonMarkCache,
+    text: &str,
+    theme: &Theme,
+    image_base: &str,
+    // Put the view back at the top (a file was just opened). egui remembers
+    // how far a scroll area was scrolled, even across runs.
+    scroll_top: bool,
+) {
+    let mut area = egui::ScrollArea::vertical().id_salt("preview");
+    if scroll_top {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area
         .auto_shrink(false)
         // Always show the scroll bar, so it's clear there's more to scroll.
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
@@ -118,15 +130,25 @@ pub fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, theme: &
                 ui.weak("The preview appears here as you type.");
                 return;
             }
+            // Reference links are defined once and used anywhere in the
+            // document, so every piece needs the same list of definitions.
+            let defs = link_definitions(text);
             for (i, segment) in split(text).into_iter().enumerate() {
                 // push_id gives each piece its own ID so egui doesn't
                 // mix up widgets from different pieces.
                 ui.push_id(i, |ui| match segment {
                     Segment::Markdown(md) => {
+                        // Definitions render as nothing, so adding them to
+                        // the end of a piece only makes its links work.
+                        let md = if defs.is_empty() {
+                            std::borrow::Cow::Borrowed(md)
+                        } else {
+                            std::borrow::Cow::Owned(format!("{md}\n\n{defs}"))
+                        };
                         CommonMarkViewer::new()
                             .default_implicit_uri_scheme(image_base)
                             .alerts(alerts())
-                            .show(ui, cache, md);
+                            .show(ui, cache, &md);
                     }
                     Segment::Code { lang, tag, body } => code_block(ui, body, lang, tag, theme),
                 });
@@ -152,6 +174,56 @@ fn alerts() -> AlertBundle {
         alert(200, 120, 0, '!', "WARNING", "Warning"),
         alert(220, 0, 0, '!', "CAUTION", "Caution"),
     ])
+}
+
+/// Every link reference definition in the document, as lines.
+///
+/// `[rfc]: https://example.com` on a line of its own defines a link that
+/// `[text][rfc]` can then use. The preview draws the document in pieces -
+/// one per code block - and each piece only knows about the definitions
+/// inside it, so a link defined at the bottom of the file wouldn't work
+/// higher up. Collecting them here lets every piece get the whole list.
+pub fn link_definitions(text: &str) -> String {
+    let blocks = crate::md_style::code_blocks(text);
+    let mut defs = String::new();
+    let mut b = 0; // the code block we're looking at
+    let mut at = 0; // byte offset of the line we're on
+
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        // Skip blocks that ended before this line (both are in order).
+        while b < blocks.len() && blocks[b].end <= start {
+            b += 1;
+        }
+        // A definition inside a ``` block is code, not a definition.
+        let in_block = b < blocks.len() && blocks[b].start <= start;
+        if !in_block && is_definition(line) {
+            defs.push_str(line.trim_end_matches(['\n', '\r']));
+            defs.push('\n');
+        }
+    }
+    defs
+}
+
+/// Is this line `[label]: somewhere`? Up to three spaces in front, as
+/// with a heading; four would make it an indented code block.
+fn is_definition(line: &str) -> bool {
+    let line = line.trim_end_matches(['\n', '\r']);
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return false;
+    }
+    let Some(rest) = line[indent..].strip_prefix('[') else {
+        return false;
+    };
+    // The label runs to "]:", and can't hold another "[".
+    match rest.split_once("]:") {
+        Some((label, destination)) => {
+            !label.is_empty() && !label.contains('[') && !destination.trim().is_empty()
+        }
+        None => false,
+    }
 }
 
 /// How far code blocks are pushed in from the left: about one tab
@@ -251,6 +323,33 @@ mod tests {
                 Segment::Markdown("\nAfter\n"),
             ]
         );
+    }
+
+    #[test]
+    fn collects_reference_definitions() {
+        let doc = "See [one][a] and [two][b].\n\n[a]: https://example.com\n   [b]: https://example.org \"Title\"\n";
+        assert_eq!(
+            link_definitions(doc),
+            "[a]: https://example.com\n   [b]: https://example.org \"Title\"\n"
+        );
+    }
+
+    #[test]
+    fn definitions_inside_code_blocks_are_code() {
+        let doc = "```bash\n[a]: not-a-definition\n```\n\n[b]: https://example.com\n";
+        assert_eq!(link_definitions(doc), "[b]: https://example.com\n");
+    }
+
+    #[test]
+    fn lines_that_only_look_like_definitions() {
+        // A link in a sentence, an image, an empty destination, deep indent.
+        let doc = "[text][ref] in a sentence.\n![alt](x.png)\n[a]:\n    [b]: https://example.com\n";
+        assert_eq!(link_definitions(doc), "");
+    }
+
+    #[test]
+    fn no_definitions_at_all() {
+        assert_eq!(link_definitions("# Title\n\nJust text.\n"), "");
     }
 
     #[test]
