@@ -17,12 +17,17 @@ fn editor_id() -> egui::Id {
 pub enum Action {
     Bold,
     Italic,
+    Strike,
+    ClearFormat,
     InlineCode,
     Heading(usize), // 0 = normal text, 1-3 = heading level
     HorizontalRule,
     Fence(&'static str), // "cisco", "junos" or "" (plain)
     Bullets,
     Numbers,
+    Checklist,
+    Quote,
+    Callout(&'static str), // "NOTE", "TIP", "IMPORTANT", "WARNING" or "CAUTION"
     Link,
     PickImage,     // toolbar button: the app shows a file picker first...
     Image(String), // ...then inserts the image with this path
@@ -42,6 +47,13 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
         }
         if ui.button(egui::RichText::new("I").italics()).on_hover_text("Italic (Ctrl+I)").clicked() {
             action = Some(Action::Italic);
+        }
+        if ui
+            .button(egui::RichText::new("S").strikethrough())
+            .on_hover_text("Strikethrough (Ctrl+Shift+X)")
+            .clicked()
+        {
+            action = Some(Action::Strike);
         }
         if ui.button(egui::RichText::new("<>").monospace()).on_hover_text("Inline code").clicked() {
             action = Some(Action::InlineCode);
@@ -75,17 +87,54 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
         if ui.button("—").on_hover_text("Horizontal line").clicked() {
             action = Some(Action::HorizontalRule);
         }
-        if ui.button("• List").on_hover_text("Bullet list (click again to remove)").clicked() {
-            action = Some(Action::Bullets);
-        }
-        if ui.button("1. List").on_hover_text("Numbered list (click again to remove)").clicked() {
-            action = Some(Action::Numbers);
-        }
+        // The three kinds of list share one menu. Each toggles: pick the
+        // same one again to remove it, or another to switch the list over.
+        ui.menu_button("List", |ui| {
+            if ui.button("•  Bullets").clicked() {
+                action = Some(Action::Bullets);
+            }
+            if ui.button("1.  Numbered").clicked() {
+                action = Some(Action::Numbers);
+            }
+            if ui.button("[ ]  Checklist").on_hover_text("Type x in the brackets to tick an item").clicked() {
+                action = Some(Action::Checklist);
+            }
+        })
+        .response
+        .on_hover_text("Bullet, numbered or checklist (pick again to remove)");
+        // Quote and the GitHub-style callout boxes share one menu.
+        ui.menu_button("Quote", |ui| {
+            if ui.button("Quote  >").on_hover_text("Click again to remove").clicked() {
+                action = Some(Action::Quote);
+            }
+            ui.separator();
+            for (label, kind) in [
+                ("Note", "NOTE"),
+                ("Tip", "TIP"),
+                ("Important", "IMPORTANT"),
+                ("Warning", "WARNING"),
+                ("Caution", "CAUTION"),
+            ] {
+                if ui.button(label).clicked() {
+                    action = Some(Action::Callout(kind));
+                }
+            }
+        })
+        .response
+        .on_hover_text("Quote, or a Note / Warning box");
         if ui.button("Link").on_hover_text("Link: select text first, then paste the address").clicked() {
             action = Some(Action::Link);
         }
         if ui.button("Image").on_hover_text("Insert an image (PNG, JPEG, GIF)").clicked() {
             action = Some(Action::PickImage);
+        }
+        if ui
+            .button("Clear")
+            .on_hover_text("Clear formatting: removes bold, italic, strikethrough and `code` \
+                            from the selection (or the word at the cursor). Ctrl+Space")
+            .clicked()
+        {
+            action = Some(Action::ClearFormat);
         }
     });
     action
@@ -115,6 +164,9 @@ struct LookKey {
 pub struct EditorLook {
     cache_key: Option<LookKey>,
     job: LayoutJob,
+    /// Where the fenced code blocks are, as *character* ranges (egui counts
+    /// characters), for drawing the dark bands behind them.
+    blocks: Vec<Range<usize>>,
 }
 
 impl EditorLook {
@@ -131,10 +183,72 @@ impl EditorLook {
             Some(k) if k.text == text && k.mono == mono && k.dark == theme.dark && k.marks == *marks);
         if !fresh {
             self.job = build_job(text, mono, theme, marks);
+            self.blocks = md_style::code_blocks(text)
+                .into_iter()
+                .map(|r| format::byte_to_char(text, r.start)..format::byte_to_char(text, r.end))
+                .collect();
             self.cache_key = Some(LookKey { text: text.to_string(), mono, dark: theme.dark, marks: marks.clone() });
         }
         self.job.clone()
     }
+}
+
+/// How far code lines are pushed in, in the editor: about one tab
+/// (4 characters of the 14 px code font). Display only: the file text
+/// isn't changed.
+const CODE_INDENT: f32 = 32.0;
+/// Corner rounding of the dark band behind a code block.
+const BAND_CORNER: u8 = 6;
+
+/// The dark "terminal" bands behind the code blocks, plus a lighter title
+/// strip on each opening ``` line. `origin` is where the text starts on
+/// screen and `right` is how far the bands reach.
+fn code_bands(galley: &egui::Galley, origin: egui::Pos2, blocks: &[Range<usize>], right: f32, theme: &Theme) -> Vec<egui::Shape> {
+    let mut shapes = Vec::new();
+    let left = origin.x + CODE_INDENT - 10.0;
+
+    // Draw one block: (top, bottom, bottom of its first row).
+    let mut draw = |top: f32, bottom: f32, title_bottom: f32| {
+        let band = egui::Rect::from_min_max(egui::pos2(left, top - 3.0), egui::pos2(right, bottom + 3.0));
+        shapes.push(egui::Shape::rect_filled(band, BAND_CORNER, theme.background()));
+        let title = egui::Rect::from_min_max(band.min, egui::pos2(right, title_bottom));
+        let top_corners = egui::CornerRadius { nw: BAND_CORNER, ne: BAND_CORNER, sw: 0, se: 0 };
+        shapes.push(egui::Shape::rect_filled(title, top_corners, theme.title_bar()));
+        shapes.push(egui::Shape::rect_stroke(
+            band,
+            BAND_CORNER,
+            egui::Stroke::new(1.0, theme.border()),
+            egui::StrokeKind::Inside,
+        ));
+    };
+
+    // Walk the laid-out rows, counting characters, to see which rows fall
+    // inside which block. Rows and blocks are both in order.
+    let mut b = 0; // the block we're looking at
+    let mut current: Option<(f32, f32, f32)> = None; // that block's rows so far
+    let mut char_at = 0;
+    for row in &galley.rows {
+        let row_start = char_at;
+        char_at += row.char_count_including_newline().0;
+        // Finished with blocks that end before this row: draw them.
+        while b < blocks.len() && blocks[b].end <= row_start {
+            if let Some((top, bottom, title)) = current.take() {
+                draw(top, bottom, title);
+            }
+            b += 1;
+        }
+        if b < blocks.len() && blocks[b].start <= row_start {
+            let r = row.rect().translate(origin.to_vec2());
+            current = Some(match current {
+                None => (r.top(), r.bottom(), r.bottom()), // first row = title strip
+                Some((top, _, title)) => (top, r.bottom(), title),
+            });
+        }
+    }
+    if let Some((top, bottom, title)) = current {
+        draw(top, bottom, title);
+    }
+    shapes
 }
 
 /// The editor's own colors for Markdown (not the config-block colors,
@@ -161,8 +275,10 @@ fn md_color(style: Style, dark: bool) -> Color32 {
         (Style::ListBullet, false) => rgb(0xB2, 0x6B, 0x00), // darker amber, readable on white
         (Style::Quote, true) => gray(165),
         (Style::Quote, false) => gray(90),
-        (Style::CodeBlock, true) => gray(200),
-        (Style::CodeBlock, false) => gray(50),
+        // Code blocks sit on a dark terminal band in both themes, so they
+        // use dark-theme shades either way.
+        (Style::CodeBlock, _) => gray(200),
+        (Style::Fence, _) => gray(120),
         // Config blocks are colored from theme.toml in build_job.
         (Style::Config(_), _) => gray(128),
     }
@@ -193,11 +309,19 @@ fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob 
     let mut job = LayoutJob::default();
     let (mark_bg, current_bg) = mark_colors(theme.dark);
     // `inline code` background: a shade darker than the editor.
-    let code_bg = if theme.dark { Color32::from_gray(50) } else { Color32::from_rgb(0xDC, 0xDD, 0xD8) };
+    let code_bg = if theme.dark { Color32::from_gray(50) } else { crate::theme::LIGHT_INLINE_CODE };
+    // Search highlights on the dark code bands always use the dark-theme shades.
+    let (band_mark_bg, band_current_bg) = mark_colors(true);
     let mut m = 0; // index of the next search match that could apply
 
     for (range, style) in md_style::style(text) {
-        let code = matches!(style, Style::InlineCode | Style::CodeBlock | Style::Config(_));
+        // Part of a fenced code block (drawn on a dark band, one tab in)?
+        let in_block = matches!(style, Style::Fence | Style::CodeBlock | Style::Config(_));
+        let code = in_block || style == Style::InlineCode;
+        // A code line's first piece gets the indent (leading space).
+        let line_start = range.start == 0 || text.as_bytes()[range.start - 1] == b'\n';
+        let indent = if in_block && line_start { CODE_INDENT } else { 0.0 };
+        let (mark_bg, current_bg) = if in_block { (band_mark_bg, band_current_bg) } else { (mark_bg, current_bg) };
         let size = match style {
             Style::Heading(1) => TEXT_SIZE * 1.5,
             Style::Heading(2) => TEXT_SIZE * 1.3,
@@ -241,7 +365,9 @@ fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob 
             if let Some(bg) = background {
                 part.background = bg;
             }
-            job.append(&text[start..end], 0.0, part);
+            // The indent goes only before the first part of the line.
+            let leading = if start == range.start { indent } else { 0.0 };
+            job.append(&text[start..end], leading, part);
             start = end;
         }
     }
@@ -266,14 +392,6 @@ pub struct EditorView<'a> {
 pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: EditorView) -> bool {
     let EditorView { theme, mono, refocus, marks, scroll_to } = view;
 
-    // The layouter is how egui lets us color the text ourselves: it's
-    // called with the current text and returns the laid-out "galley".
-    let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-        let mut job = look.job(buf.as_str(), mono, theme, marks);
-        job.wrap.max_width = wrap_width;
-        ui.painter().layout_job(job)
-    };
-
     let mut changed = false;
     egui::ScrollArea::vertical()
         .id_salt("editor")
@@ -281,16 +399,31 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
         // Always show the scroll bar, so it's clear there's more to scroll.
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .show(ui, |ui| {
+            // The editor background and the dark code-block bands must be
+            // painted *under* the text, but we only know where the rows are
+            // after the text is laid out. So: reserve a spot in the paint
+            // list now (it draws first = underneath), fill it in afterwards.
+            let background_slot = ui.painter().add(egui::Shape::Noop);
+
+            // The layouter is how egui lets us color the text ourselves: it's
+            // called with the current text and returns the laid-out "galley".
+            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+                let mut job = look.job(buf.as_str(), mono, theme, marks);
+                job.wrap.max_width = wrap_width;
+                ui.painter().layout_job(job)
+            };
+
             // .show() instead of ui.add() also hands back the laid-out text
-            // (the "galley"), which we need to find where a match is on screen.
+            // (the "galley"), which we need for the bands and to find where
+            // a search match is on screen.
             let output = egui::TextEdit::multiline(text)
                 .id(editor_id())
                 .layouter(&mut layouter)
                 // Shown when the document is empty, so a new file doesn't
                 // look like a blank, dead box.
                 .hint_text("Start typing Markdown here, or use File > Open...")
-                // Soft dark gray (not terminal black) or white, with room around the text.
-                .background_color(editor_background(theme.dark))
+                // See-through: we paint the background ourselves (above).
+                .background_color(Color32::TRANSPARENT)
                 .margin(egui::vec2(14.0, 12.0))
                 .desired_width(f32::INFINITY)
                 .desired_rows(40)
@@ -298,6 +431,13 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
                 .show(ui);
             let response = output.response.response;
             changed = response.changed();
+
+            // Now fill in the background: the editor color (soft dark gray or
+            // off-white), then a dark band behind each code block.
+            let corner = ui.visuals().widgets.inactive.corner_radius;
+            let mut shapes = vec![egui::Shape::rect_filled(response.rect, corner, editor_background(theme.dark))];
+            shapes.extend(code_bands(&output.galley, output.galley_pos, &look.blocks, response.rect.right() - 6.0, theme));
+            ui.painter().set(background_slot, egui::Shape::Vec(shapes));
 
             // Scroll the current search match into the middle of the view.
             if let Some(range) = scroll_to {
@@ -337,12 +477,17 @@ pub fn apply(ctx: &egui::Context, text: &mut String, action: Action) -> CCursorR
     let Edit { text: new_text, selection } = match action {
         Action::Bold => format::wrap(text, sel, "**", "**", "bold"),
         Action::Italic => format::wrap(text, sel, "*", "*", "italic"),
+        Action::Strike => format::wrap(text, sel, "~~", "~~", "strikethrough"),
+        Action::ClearFormat => format::clear_format(text, sel),
         Action::InlineCode => format::wrap(text, sel, "`", "`", "code"),
         Action::Heading(level) => format::heading(text, sel, level),
         Action::HorizontalRule => format::horizontal_rule(text, sel),
         Action::Fence(tag) => format::fence(text, sel, tag),
         Action::Bullets => format::bullets(text, sel),
         Action::Numbers => format::numbers(text, sel),
+        Action::Checklist => format::checklist(text, sel),
+        Action::Quote => format::quote(text, sel),
+        Action::Callout(kind) => format::callout(text, sel, kind),
         Action::Link => format::link(text, sel),
         Action::Image(path) => format::image(text, sel, "image", &path),
         // The app turns PickImage into Image(path) before calling apply.

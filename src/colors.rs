@@ -9,7 +9,7 @@ use eframe::egui;
 
 /// The friendly name shown for each setting in theme.toml.
 const LABELS: &[(&str, &str)] = &[
-    ("background", "Block background"),
+    ("background", "Block background (terminal)"),
     ("text", "Plain text"),
     ("comment", "Comments (! and #)"),
     ("command", "Commands (first word)"),
@@ -35,18 +35,14 @@ pub enum ColorsAction {
 #[derive(Default)]
 pub struct ColorsWindow {
     pub open: bool,
-    /// Which set the window is showing: true = dark theme colors.
-    dark_tab: bool,
-    /// The colors when the window opened, for Cancel: (dark, light).
-    before: Option<(CodeColors, CodeColors)>,
+    /// The colors when the window opened, for Cancel.
+    before: Option<CodeColors>,
 }
 
 impl ColorsWindow {
-    /// Open the window on the color set that's in use right now.
     pub fn open(&mut self, theme: &Theme) {
         self.open = true;
-        self.dark_tab = theme.dark;
-        self.before = Some((theme.code.clone(), theme.code_light.clone()));
+        self.before = Some(theme.code.clone());
     }
 
     pub fn show(&mut self, ctx: &egui::Context, theme: &mut Theme) -> Option<ColorsAction> {
@@ -63,24 +59,18 @@ impl ColorsWindow {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.dark_tab, true, "Dark theme");
-                    ui.selectable_value(&mut self.dark_tab, false, "Light theme");
-                });
-                if self.dark_tab != theme.dark {
-                    ui.weak("This isn't the theme in use, so changes won't show in the\npreview. Switch with View > Theme.");
-                }
+                ui.weak("Code block colors (the same in the dark and light theme).");
                 ui.separator();
 
-                let colors = if self.dark_tab { &mut theme.code } else { &mut theme.code_light };
-                let defaults = if self.dark_tab { CodeColors::default() } else { CodeColors::light() };
+                let colors = &mut theme.code;
+                let defaults = CodeColors::default();
                 if color_grid(ui, colors, &defaults) {
                     action = Some(ColorsAction::Changed);
                 }
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Reset all").on_hover_text("Back to the default colors for this theme").clicked() {
+                    if ui.button("Reset all").on_hover_text("Back to the default colors").clicked() {
                         *colors = defaults.clone();
                         action = Some(ColorsAction::Changed);
                     }
@@ -110,9 +100,8 @@ impl ColorsWindow {
             // Cancel, or going to edit the file by hand: put back the colors
             // from when the window opened (the file is what counts then).
             Some(ColorsAction::Cancel) | Some(ColorsAction::EditFile) => {
-                if let Some((dark, light)) = self.before.take() {
-                    theme.code = dark;
-                    theme.code_light = light;
+                if let Some(code) = self.before.take() {
+                    theme.code = code;
                 }
                 self.open = false;
             }

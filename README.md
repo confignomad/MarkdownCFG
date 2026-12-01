@@ -11,25 +11,37 @@ for Cisco, Junos and Bash.
 Written in Rust with [egui](https://github.com/emilk/egui). Runs on Windows
 and Linux (macOS should work but isn't tested). MIT licensed.
 
-## Features (v0.5.1)
+## Features (v0.5.2)
 
-- Split view: edit Markdown on the left, live preview on the right (drag the divider;
-  each side keeps at least 25% of the window)
+- **Three layouts:** Editor only, Split (editor left, live preview right; drag the
+  divider, each side keeps at least 25%), or Preview only. Switch with the
+  Editor · Split · Preview buttons at the top right, the View menu, or Ctrl+1 / 2 / 3
+  (remembered). In Preview only, editing shortcuts are off and Ctrl+F goes back to Split.
 - **Editor highlights Markdown as you type:** larger headings, dimmed `**` / `#` markers,
   colored links and list bullets, and cisco/junos blocks in their config colors.
   View > Monospace editor font switches all text to monospace (remembered).
-- **Formatting toolbar:** **B**old, *I*talic, `<>` inline code, **Aa** heading sizes,
-  **```** code fence (bash / cisco / junos / plain), **—** horizontal line, **• List**,
-  **1. List** (numbered, nested lists count separately), **Link**,
-  **Image** (pick a file; saved as a relative path when it's in the same folder tree as your .md).
+- **Formatting toolbar:** **B**old, *I*talic, ~~S~~trikethrough, `<>` inline code,
+  **Aa** heading sizes, **```** code fence (bash / cisco / junos / plain), **—** horizontal
+  line, **List** (bullets, numbered with nested lists counting separately, or checkboxes:
+  type an `x` in the brackets to tick one), **Quote** (a `>` quote, or a
+  Note / Tip / Important / Warning / Caution box), **Link**,
+  **Image** (pick a file; saved as a relative path when it's in the same folder tree as your .md),
+  and **Clear** (removes bold, italic, strikethrough and `code` from the selection, or from
+  the word at the cursor).
   Select text first to format it, or click with nothing selected to insert a placeholder.
-  Bold, Italic and both List buttons toggle: click again to remove them. Ctrl+Z undoes a
-  toolbar change, Ctrl+Y redoes it.
+  Bold, Italic, Strikethrough, Quote and the lists toggle: pick again to remove them.
+  Tip: `<word>` vanishes from the preview (Markdown reads it as an HTML tag); write
+  `\<word\>` or put it in `code` to show the angle brackets.
+  Ctrl+Z undoes a toolbar change, Ctrl+Y redoes it.
+- **Terminal-style code blocks:** fenced blocks are drawn one tab in, on a near-black
+  background with a title bar (the language and a Copy button), in both the editor and the
+  preview, and in both the dark and light theme. Only the display is indented: the file
+  stays standard Markdown that GitHub shows the same way.
 - **Find and replace** (Ctrl+F / Ctrl+H, or the Edit menu): a bar above the editor with
   "3 of 12" counting, every match highlighted, Match case, Replace and Replace all
   (Ctrl+Z undoes a Replace all). Text selected when you press Ctrl+F is searched for.
 - **Light and dark themes:** View > Theme > Dark, Light or Follow system (remembered).
-  Code blocks have their own color set for each theme.
+  Code blocks stay dark (terminal style) in both.
 - **Color picker:** View > Colors... changes the code block colors with a color picker,
   with a live preview. Save writes them to `theme.toml`, Cancel puts the old ones back.
 - **Open Recent** (File menu): the last 10 files, newest first. Hover an entry for its
@@ -45,7 +57,8 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 - ` ```cisco ` blocks: IOS, IOS-XE, NX-OS and ASA
 - ` ```junos ` blocks: set style and brace style
 - ` ```bash ` blocks (also `sh`, `shell`): keywords, commands, `$VARIABLES`, "strings", `--flags`, comments
-- Copy button on each config block (copies just the config)
+- Copy button on each code block (copies just the config)
+- Note / Tip / Important / Warning / Caution boxes (GitHub `> [!WARNING]` style)
 - Highlight colors you can change with View > Colors... or in `theme.toml`
 - Open / Save / Save As (Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+N)
 - Keeps each file's line endings: Windows (CRLF) files stay CRLF when saved
@@ -57,7 +70,10 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 | Ctrl+N / Ctrl+O | New / Open |
 | Ctrl+S / Ctrl+Shift+S | Save / Save As |
 | Ctrl+B / Ctrl+I | Bold / Italic |
+| Ctrl+Shift+X | Strikethrough |
+| Ctrl+Space | Clear formatting |
 | Ctrl+Z / Ctrl+Y | Undo / Redo |
+| Ctrl+1 / Ctrl+2 / Ctrl+3 | Editor only / Split / Preview only |
 | Ctrl+F / Ctrl+H | Find / Find and replace |
 | Enter or F3 / Shift+Enter or Shift+F3 | Next / previous match |
 | Esc | Close the find bar |
@@ -83,18 +99,17 @@ and Linux (macOS should work but isn't tested). MIT licensed.
 
 ## Changing colors
 
-**The easy way:** View > Colors... opens a color picker for every category, with a tab
-for the dark theme and one for the light theme. Changes show in the preview straight away;
-**Save** writes them to `theme.toml` (your comments and word colors are kept),
-**Cancel** puts the old colors back.
+**The easy way:** View > Colors... opens a color picker for every category. Changes show
+in the preview straight away; **Save** writes them to `theme.toml` (your comments and
+word colors are kept), **Cancel** puts the old colors back.
 
 **By hand:** on first run Markdown CFG creates `theme.toml` next to the program.
-`[code]` is used with the dark theme, `[code_light]` with the light theme
-(same names, darker colors):
+Code blocks look like a terminal in both themes, so one set of colors, `[code]`, is used
+for both. The title bar and border shades are worked out from `background`:
 
 ```toml
 [code]
-background = "#1E1E1E"
+background = "#0C0C0C"
 text = "#D4D4D4"
 comment = "#6A9955"
 command = "#569CD6"
@@ -107,21 +122,18 @@ keyword = "#C586C0"
 variable = "#9CDCFE"
 string = "#CE9178"
 flag = "#D7BA7D"
-
-[code_light]
-background = "#DCDDD8"
-text = "#24292F"
-# ... the same 13 names
 ```
 
 Use **View > Edit theme.toml** to open it, change a color, and save (**Ctrl+S**): the new
 colors apply right away. (If you edit it in another program, use **View > Reload colors**.)
-Files made by older versions are updated automatically: your colors are kept and any
-new color settings are added.
+Files made by older versions are updated automatically: your colors are kept, any
+new color settings are added, and the old default background (`#1E1E1E`) becomes the
+darker terminal black. A `[code_light]` section from v0.5 is no longer used; you can
+delete it.
 
 **Coloring one specific word:** add a line with that word to the `[code]` section.
 It overrides the category color wherever that word appears in cisco, junos and bash
-blocks (any upper/lower case), in both themes:
+blocks (any upper/lower case):
 
 ```toml
 shutdown = "#F44747"
@@ -211,6 +223,7 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.4.3** | Bug fixes: "Don't save" + a cancelled Open keeps the unsaved warning, Italic no longer breaks **bold**, Ctrl+Y redoes toolbar edits, List button toggles and skips blank lines, Windows (CRLF) files open and save cleanly |
 | **v0.5.0** | Find & replace (Ctrl+F / Ctrl+H), light theme with a Dark / Light / Follow system switch, color picker (View > Colors...), File > Open Recent, numbered-list button, Edit menu |
 | **v0.5.1** | Softer light theme (gray "paper" tones instead of near-white), darker toolbar buttons with dark labels, darker File · Edit · View row. Older `theme.toml` files get the new light code-block background automatically |
+| **v0.5.2** | Terminal-style code blocks (indented, near-black, title bar with Copy) in the editor and preview, in both themes; Strikethrough, Clear formatting, checklist, Quote and Note/Warning boxes; List dropdown; Editor / Split / Preview layouts (Ctrl+1/2/3) |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 

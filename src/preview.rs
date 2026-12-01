@@ -1,28 +1,35 @@
 //! The right-hand pane: renders the Markdown.
 //!
-//! The Markdown library doesn't know about our cisco/junos highlighting,
-//! so we split the document into pieces first:
+//! The Markdown library doesn't know about our terminal-style code blocks
+//! or cisco/junos/bash highlighting, so we split the document into pieces first:
 //!   - normal Markdown  -> drawn by egui_commonmark
-//!   - ```cisco / ```junos blocks -> drawn by us, using highlight.rs
+//!   - ``` code blocks  -> drawn by us like a terminal window, colored with
+//!     highlight.rs for cisco/junos/bash (plain text for other languages)
 //!
 //! Then we draw the pieces one after another, top to bottom.
 
 use crate::highlight::{self, Lang};
 use crate::theme::Theme;
 use eframe::egui::{self, text::LayoutJob, FontId, TextFormat};
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::{Alert, AlertBundle, CommonMarkCache, CommonMarkViewer};
 
 /// One piece of the document.
 ///
 /// An `enum` with data inside each variant: a Segment is *either*
-/// Markdown text *or* a Code block with a language and a body.
+/// Markdown text *or* a Code block.
 #[derive(Debug, PartialEq)]
 pub enum Segment<'a> {
     Markdown(&'a str),
-    Code { lang: Lang, body: &'a str },
+    Code {
+        /// The language if we color it (cisco, junos, bash), else None.
+        lang: Option<Lang>,
+        /// The tag after ``` as written ("python", or "" for none).
+        tag: &'a str,
+        body: &'a str,
+    },
 }
 
-/// Cut the document into Markdown and cisco/junos pieces.
+/// Cut the document into Markdown pieces and code blocks.
 ///
 /// The `'a` ("lifetime") tells Rust the pieces point into `text` and
 /// can't outlive it. It lets us avoid copying the text - each Segment
@@ -31,50 +38,38 @@ pub fn split(text: &str) -> Vec<Segment<'_>> {
     let mut segments = Vec::new();
     let mut md_start = 0; // where the current Markdown piece began
     let mut pos = 0; // byte position of the current line
-    // When inside a fenced block we're NOT highlighting (e.g. ```python),
-    // remember its fence so a ```cisco line inside it isn't picked up.
-    let mut other_fence: Option<(char, usize)> = None;
-    // When inside a cisco/junos block: (lang, fence, body start).
-    let mut ours: Option<(Lang, (char, usize), usize)> = None;
+    // When inside a code block: (tag, fence, body start).
+    // Everything up to the matching closing fence belongs to the block, so a
+    // ```cisco line shown *inside* a ````markdown example stays text.
+    let mut open: Option<(&str, (char, usize), usize)> = None;
 
     for line in text.split_inclusive('\n') {
         let line_start = pos;
         pos += line.len();
         let fence = parse_fence(line);
 
-        if let Some((lang, open, body_start)) = ours {
-            if is_closing(fence, open) {
-                segments.push(Segment::Code { lang, body: &text[body_start..line_start] });
-                ours = None;
+        if let Some((tag, fence_open, body_start)) = open {
+            if is_closing(fence, fence_open) {
+                let body = &text[body_start..line_start];
+                segments.push(Segment::Code { lang: Lang::from_tag(tag), tag, body });
+                open = None;
                 md_start = pos;
             }
             continue;
         }
 
-        if let Some(open) = other_fence {
-            if is_closing(fence, open) {
-                other_fence = None;
-            }
-            continue;
-        }
-
         if let Some((ch, len, tag)) = fence {
-            match Lang::from_tag(tag) {
-                Some(lang) => {
-                    if md_start < line_start {
-                        segments.push(Segment::Markdown(&text[md_start..line_start]));
-                    }
-                    ours = Some((lang, (ch, len), pos));
-                }
-                None => other_fence = Some((ch, len)),
+            if md_start < line_start {
+                segments.push(Segment::Markdown(&text[md_start..line_start]));
             }
+            open = Some((tag, (ch, len), pos));
         }
     }
 
     // Reached the end of the file.
-    if let Some((lang, _, body_start)) = ours {
+    if let Some((tag, _, body_start)) = open {
         // Block never closed: show what we have (like GitHub does).
-        segments.push(Segment::Code { lang, body: &text[body_start..] });
+        segments.push(Segment::Code { lang: Lang::from_tag(tag), tag, body: &text[body_start..] });
     } else if md_start < text.len() {
         segments.push(Segment::Markdown(&text[md_start..]));
     }
@@ -130,49 +125,115 @@ pub fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, theme: &
                     Segment::Markdown(md) => {
                         CommonMarkViewer::new()
                             .default_implicit_uri_scheme(image_base)
+                            .alerts(alerts())
                             .show(ui, cache, md);
                     }
-                    Segment::Code { lang, body } => code_block(ui, body, lang, theme),
+                    Segment::Code { lang, tag, body } => code_block(ui, body, lang, tag, theme),
                 });
             }
         });
 }
 
-/// Draw one cisco/junos block: colored monospace text on a dark box,
-/// with a Copy button that copies just the config.
-fn code_block(ui: &mut egui::Ui, body: &str, lang: Lang, theme: &Theme) {
+/// The Note / Tip / Important / Warning / Caution boxes (`> [!WARNING]`).
+/// Same as the library's GitHub-style set, but with plain-character icons:
+/// its emoji icons (💡 ⚠ ...) show as empty boxes because we don't ship
+/// the emoji fonts (keeps the .exe small).
+fn alerts() -> AlertBundle {
+    let alert = |r, g, b, icon, id: &str, label: &str| Alert {
+        accent_color: egui::Color32::from_rgb(r, g, b),
+        icon,
+        identifier: id.to_owned(),
+        identifier_rendered: label.to_owned(),
+    };
+    AlertBundle::from_alerts(vec![
+        alert(10, 80, 210, 'i', "NOTE", "Note"),
+        alert(0, 130, 20, '*', "TIP", "Tip"),
+        alert(150, 30, 140, '!', "IMPORTANT", "Important"),
+        alert(200, 120, 0, '!', "WARNING", "Warning"),
+        alert(220, 0, 0, '!', "CAUTION", "Caution"),
+    ])
+}
+
+/// How far code blocks are pushed in from the left: about one tab
+/// (4 characters of 13 px monospace). Only the display is indented;
+/// the Markdown text itself stays standard.
+pub const CODE_INDENT: f32 = 28.0;
+
+/// Corner rounding of a code block, in pixels.
+const CORNER: u8 = 6;
+
+/// Draw one cisco/junos/bash block like a small terminal window:
+/// a title bar with the language and a Copy button (copies just the
+/// config), then the colored text on a near-black background.
+fn code_block(ui: &mut egui::Ui, body: &str, lang: Option<Lang>, tag: &str, theme: &Theme) {
     // A LayoutJob is a piece of text where each part can have its own
     // color/font. We add one part per highlighted token.
     let mut job = LayoutJob::default();
     let font = FontId::monospace(13.0);
-    for (piece, kind) in highlight::highlight(body.trim_end_matches('\n'), lang) {
-        job.append(&piece, 0.0, TextFormat::simple(font.clone(), theme.color_for(&piece, kind)));
+    let code = body.trim_end_matches('\n');
+    match lang {
+        Some(lang) => {
+            for (piece, kind) in highlight::highlight(code, lang) {
+                job.append(&piece, 0.0, TextFormat::simple(font.clone(), theme.color_for(&piece, kind)));
+            }
+        }
+        // A language we don't color (python, plain ```): one plain color.
+        None => job.append(code, 0.0, TextFormat::simple(font.clone(), theme.color(highlight::Kind::Text))),
     }
+    // Title bar label: "cisco", "python" ... or "text" for a plain ``` block.
+    let label = match lang {
+        Some(lang) => lang.label(),
+        None if tag.is_empty() => "text",
+        None => tag,
+    };
 
-    ui.add_space(4.0);
+    // The outer frame: the whole "window", with a thin border.
+    // outer_margin = space *outside* the frame: one tab in on the left,
+    // a little air above and below. (Don't put the block in a ui.horizontal
+    // row for the indent: a row squeezes it to one line high and the text
+    // disappears.)
     egui::Frame::new()
+        .outer_margin(egui::Margin { left: CODE_INDENT as i8, right: 0, top: 6, bottom: 6 })
         .fill(theme.background())
-        .corner_radius(4.0)
-        .inner_margin(8.0)
+        .stroke(egui::Stroke::new(1.0, theme.border()))
+        .corner_radius(CORNER)
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let label = lang.label();
-                ui.label(egui::RichText::new(label).small().color(theme.color(highlight::Kind::Comment)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Copy").clicked() {
-                        ui.ctx().copy_text(body.to_string());
-                    }
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0; // title bar sits right on top of the text
+
+                // Title bar: lighter strip, rounded only at the top corners.
+                egui::Frame::new()
+                    .fill(theme.title_bar())
+                    .corner_radius(egui::CornerRadius { nw: CORNER, ne: CORNER, sw: 0, se: 0 })
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(label).small().color(theme.color(highlight::Kind::Comment)));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                // Fixed dark-button colors, so it looks the same in
+                                // the light theme as in the dark one.
+                                let copy = egui::Button::new(egui::RichText::new("Copy").small().color(egui::Color32::from_gray(220)))
+                                    .fill(egui::Color32::from_gray(60))
+                                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(90)));
+                                if ui.add(copy).on_hover_text("Copy this block (just the config)").clicked() {
+                                    ui.ctx().copy_text(body.to_string());
+                                }
+                            });
+                        });
+                    });
+
+                // The code. Long lines scroll sideways instead of wrapping
+                // (a wrapped line would look like two commands).
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                    egui::ScrollArea::horizontal()
+                        // Full width; only as tall as the code.
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                        });
                 });
             });
-            // Allow sideways scrolling for long config lines instead of wrapping.
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                // Extend: never wrap a code line (a wrapped line looks like two
-                // commands); long lines scroll sideways instead.
-                ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
-            });
-        });
-    ui.add_space(4.0);
 }
 
 #[cfg(test)]
@@ -186,23 +247,30 @@ mod tests {
             split(doc),
             vec![
                 Segment::Markdown("# Title\n\n"),
-                Segment::Code { lang: Lang::Cisco, body: "hostname R1\n" },
+                Segment::Code { lang: Some(Lang::Cisco), tag: "cisco", body: "hostname R1\n" },
                 Segment::Markdown("\nAfter\n"),
             ]
         );
     }
 
     #[test]
-    fn other_languages_stay_markdown() {
+    fn other_languages_are_plain_code_blocks() {
+        // Still drawn as a terminal block, just without colors.
         let doc = "```python\nprint(1)\n```\n";
-        assert_eq!(split(doc), vec![Segment::Markdown(doc)]);
+        assert_eq!(split(doc), vec![Segment::Code { lang: None, tag: "python", body: "print(1)\n" }]);
+        let doc = "```\nshow version\n```\n";
+        assert_eq!(split(doc), vec![Segment::Code { lang: None, tag: "", body: "show version\n" }]);
     }
 
     #[test]
     fn cisco_inside_another_block_is_left_alone() {
-        // A Markdown example *showing* a cisco fence must not be highlighted.
+        // A Markdown example *showing* a cisco fence must not be highlighted:
+        // it's all one plain "markdown" block.
         let doc = "````markdown\n```cisco\nhostname R1\n```\n````\n";
-        assert_eq!(split(doc), vec![Segment::Markdown(doc)]);
+        assert_eq!(
+            split(doc),
+            vec![Segment::Code { lang: None, tag: "markdown", body: "```cisco\nhostname R1\n```\n" }]
+        );
     }
 
     #[test]
@@ -210,7 +278,7 @@ mod tests {
         let doc = "~~~junos\nset system host-name R2\n";
         assert_eq!(
             split(doc),
-            vec![Segment::Code { lang: Lang::Junos, body: "set system host-name R2\n" }]
+            vec![Segment::Code { lang: Some(Lang::Junos), tag: "junos", body: "set system host-name R2\n" }]
         );
     }
 

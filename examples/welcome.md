@@ -15,6 +15,13 @@ to zoom.
 1. Numbered lists
 2. work too
 
+- [x] Checklists: type an x in the brackets to tick an item
+- [ ] Use the **[ ] List** button to make one
+
+> [!WARNING]
+> Note and warning boxes come from the **Quote** button, e.g. for
+> "this reloads the switch".
+
 ## Cisco blocks
 
 Tag a code block with `cisco` (covers IOS, IOS-XE, NX-OS and ASA):

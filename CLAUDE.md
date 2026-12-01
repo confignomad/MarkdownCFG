@@ -46,10 +46,18 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
 - Toolbar actions are pure functions in `src/format.rs` with tests; egui
   plumbing stays in `src/editor.rs`. Editor highlighting lives in `src/md_style.rs`.
 - UI conventions (Ron is big on UX): standard menu order, File · Edit · View on the
-  left, ⓘ at the far right. Don't lock the window size.
+  left, Editor · Split · Preview switch + ⓘ at the far right. Don't lock the window size.
+  Related toolbar actions share a dropdown (List, Quote) to keep the toolbar short.
+- Layouts (`app::Layout`): text-changing shortcuts are disabled in Preview only.
 - Light/dark: View > Theme (Dark / Light / Follow system). Editor Markdown colors are
-  in `editor::md_color`; code block colors come from theme.toml `[code]` (dark) and
-  `[code_light]` (light). Anything new with a color needs both.
+  in `editor::md_color` (anything new with a color needs a dark and a light shade).
+  Code blocks are terminal style in BOTH themes: theme.toml `[code]` only (v0.5's
+  `[code_light]` was dropped). Title bar/border are derived from `background`.
+- Code block indent is display-only (preview `CODE_INDENT`, editor `CODE_INDENT` as
+  LayoutJob leading space). Never indent fences in the text: 4+ spaces breaks them.
+- Every fenced block is drawn as a terminal block; cisco/junos/bash get colors,
+  other languages plain text. The editor paints its own background + code bands into
+  a reserved shape slot under the TextEdit (`editor::code_bands`).
 - Text edits made by the app (toolbar, Replace) go through `record_edit` in app.rs
   so Ctrl+Z / Ctrl+Y can undo them.
 - egui's built-in fonts have no emoji/symbol glyphs (we skip the emoji fonts to stay
@@ -61,7 +69,8 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.5.1 (see README). v0.5.0 = find/replace, light theme,
+- Released: v0.1 → v0.5.2 (see README). v0.5.2 = terminal code blocks, new toolbar
+  items, Editor/Split/Preview layouts. v0.5.0 = find/replace, light theme,
   color picker, recent files, numbered-list button, Edit menu. v0.5.1 = softer
   light theme, darker buttons and menu row (shades are constants in theme.rs).
 - Known limitation: the preview splits the document at cisco/junos/bash fences, so

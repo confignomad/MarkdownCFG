@@ -35,6 +35,7 @@ pub struct MdReader {
     crlf: bool,                // file had Windows \r\n line endings (kept on save)
     theme: Theme,              // highlight colors from theme.toml
     theme_pref: ThemePreference, // View > Theme: Dark, Light or Follow system
+    layout: Layout,            // Editor only, Split, or Preview only
     cache: CommonMarkCache,    // the Markdown renderer's scratch space
     status: String,            // message in the bottom bar
     pending: Option<Pending>,  // waiting on "Save changes?" answer
@@ -93,6 +94,10 @@ impl MdReader {
             crlf: false,
             theme,
             theme_pref,
+            layout: cc
+                .storage
+                .and_then(|s| eframe::get_value::<String>(s, "layout"))
+                .map_or(Layout::Split, |name| Layout::from_name(&name)),
             cache: CommonMarkCache::default(),
             status,
             pending: None,
@@ -349,6 +354,10 @@ impl MdReader {
     /// Ctrl+F (`replace` false) or Ctrl+H (true): open the find bar,
     /// searching for the selected text if there is some.
     fn open_find(&mut self, replace: bool) {
+        // The find bar sits above the editor: bring the editor back first.
+        if self.layout == Layout::Preview {
+            self.set_layout(Layout::Split);
+        }
         let selected = editor::selected_text(&self.ctx, &self.text);
         self.find.open(replace, selected);
         self.update_matches();
@@ -469,11 +478,28 @@ impl MdReader {
         if pressed(ctrl(Key::N)) {
             self.request(Pending::New);
         }
-        if pressed(ctrl(Key::B)) {
+        // Ctrl+1 / 2 / 3: Editor only, Split, Preview only.
+        for (key, layout) in [(Key::Num1, Layout::Editor), (Key::Num2, Layout::Split), (Key::Num3, Layout::Preview)] {
+            if pressed(ctrl(key)) {
+                self.set_layout(layout);
+            }
+        }
+
+        // Shortcuts that change the text only work when you can see the
+        // editor - in Preview only they'd change text you can't see.
+        let can_edit = self.layout != Layout::Preview;
+        if can_edit && pressed(ctrl(Key::B)) {
             self.format(Action::Bold);
         }
-        if pressed(ctrl(Key::I)) {
+        if can_edit && pressed(ctrl(Key::I)) {
             self.format(Action::Italic);
+        }
+        // (Ctrl+Shift+X isn't Cut: egui only cuts on Ctrl+X with no Shift.)
+        if can_edit && pressed(KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::X)) {
+            self.format(Action::Strike);
+        }
+        if can_edit && pressed(ctrl(Key::Space)) {
+            self.format(Action::ClearFormat);
         }
         if pressed(ctrl(Key::F)) {
             self.open_find(false);
@@ -493,14 +519,14 @@ impl MdReader {
         // Ctrl+Z: only grab it if it's undoing a toolbar edit; otherwise
         // leave the key press alone so the editor's own undo gets it.
         let ctrl_z = ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Z));
-        if ctrl_z && self.undo_format() {
+        if can_edit && ctrl_z && self.undo_format() {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
         }
 
         // Ctrl+Y or Ctrl+Shift+Z: same idea for redo.
         let ctrl_y = ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Y));
         let ctrl_shift_z = ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::Z));
-        if (ctrl_y || ctrl_shift_z) && self.redo_format() {
+        if can_edit && (ctrl_y || ctrl_shift_z) && self.redo_format() {
             ctx.input_mut(|i| {
                 i.consume_key(Modifiers::COMMAND, Key::Y);
                 i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
@@ -560,6 +586,66 @@ impl MdReader {
         }
     }
 
+    // ----- the two panes ---------------------------------------------------
+
+    /// Toolbar + find bar + editor.
+    fn editor_pane(&mut self, ui: &mut egui::Ui) {
+        if let Some(action) = editor::toolbar(ui) {
+            self.format(action);
+        }
+        ui.separator();
+        if self.find.open {
+            let count = self.marks.ranges.len();
+            if let Some(action) = self.find.show(ui, count, self.marks.current) {
+                self.find_action(action);
+            }
+            ui.separator();
+        }
+        // The editor gets the keyboard back only when the find box
+        // doesn't want it.
+        let refocus = if self.refocus > 0 && !self.find.open { self.refocus_selection } else { None };
+        let view = editor::EditorView {
+            theme: &self.theme,
+            mono: self.mono,
+            refocus,
+            marks: &self.marks,
+            scroll_to: self.scroll_to.take(), // only scroll once
+        };
+        if editor::show(ui, &mut self.text, &mut self.look, view) {
+            self.dirty = true;
+        }
+        self.refocus = self.refocus.saturating_sub(1);
+    }
+
+    /// The rendered preview.
+    fn preview_pane(&mut self, ui: &mut egui::Ui) {
+        let base = file_ops::image_base(self.path.as_deref());
+        preview::show(ui, &mut self.cache, &self.text, &self.theme, &base);
+    }
+
+    /// Switch between Editor only / Split / Preview only.
+    fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        if layout == Layout::Preview {
+            // The find bar lives above the editor: nothing to search in here.
+            self.find.open = false;
+            self.update_matches();
+        } else {
+            self.refocus = 2; // keyboard straight into the editor
+        }
+    }
+
+    /// Editor / Split / Preview buttons, at the right of the menu bar.
+    fn layout_switch(&mut self, ui: &mut egui::Ui) {
+        // Drawn right to left, so Preview comes first.
+        for layout in [Layout::Preview, Layout::Split, Layout::Editor] {
+            let button = egui::Button::selectable(self.layout == layout, layout.label());
+            if ui.add(button).on_hover_text(layout.hint()).clicked() {
+                self.set_layout(layout);
+            }
+        }
+    }
+
     // ----- menus ---------------------------------------------------------
 
     fn file_menu(&mut self, ui: &mut egui::Ui) {
@@ -615,6 +701,12 @@ impl MdReader {
     }
 
     fn view_menu(&mut self, ui: &mut egui::Ui) {
+        for layout in [Layout::Editor, Layout::Split, Layout::Preview] {
+            if ui.radio(self.layout == layout, layout.menu_label()).clicked() {
+                self.set_layout(layout);
+            }
+        }
+        ui.separator();
         // Zoom In / Zoom Out / Reset Zoom, with their shortcuts.
         egui::gui_zoom::zoom_menu_buttons(ui);
         ui.separator();
@@ -640,6 +732,60 @@ impl MdReader {
         }
         if ui.button("Reload colors").clicked() {
             self.reload_colors();
+        }
+    }
+}
+
+/// What the main area shows: the editor, the preview, or both side by side.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    Editor,
+    Split,
+    Preview,
+}
+
+impl Layout {
+    /// Name on the switch buttons.
+    fn label(self) -> &'static str {
+        match self {
+            Layout::Editor => "Editor",
+            Layout::Split => "Split",
+            Layout::Preview => "Preview",
+        }
+    }
+
+    /// Name in the View menu, with its shortcut.
+    fn menu_label(self) -> &'static str {
+        match self {
+            Layout::Editor => "Editor only    Ctrl+1",
+            Layout::Split => "Editor + preview    Ctrl+2",
+            Layout::Preview => "Preview only    Ctrl+3",
+        }
+    }
+
+    /// Tooltip on the switch buttons.
+    fn hint(self) -> &'static str {
+        match self {
+            Layout::Editor => "Editor only (Ctrl+1)",
+            Layout::Split => "Editor and preview side by side (Ctrl+2)",
+            Layout::Preview => "Preview only (Ctrl+3)",
+        }
+    }
+
+    /// Saved as a word in the settings, like the theme.
+    fn name(self) -> &'static str {
+        match self {
+            Layout::Editor => "editor",
+            Layout::Split => "split",
+            Layout::Preview => "preview",
+        }
+    }
+
+    fn from_name(name: &str) -> Layout {
+        match name {
+            "editor" => Layout::Editor,
+            "preview" => Layout::Preview,
+            _ => Layout::Split,
         }
     }
 }
@@ -697,10 +843,13 @@ impl eframe::App for MdReader {
                 ui.menu_button("Edit", |ui| self.edit_menu(ui));
                 ui.menu_button("View", |ui| self.view_menu(ui));
                 // ⓘ at the far right: one click opens the About window.
+                // Right side, from the far right: ⓘ, then Preview / Split / Editor.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if about::info_button(ui).on_hover_text("About Markdown CFG").clicked() {
                         self.about.open = true;
                     }
+                    ui.add_space(12.0);
+                    self.layout_switch(ui);
                 });
             });
         });
@@ -722,47 +871,28 @@ impl eframe::App for MdReader {
         // Search the text again: typing may have moved or removed matches.
         self.update_matches();
 
-        // --- left: toolbar + find bar + editor (drag the divider to resize) ---
-        // The divider can move between 25% and 75% of the window width,
-        // so neither side can be squashed to nothing.
-        let width = ctx.content_rect().width();
-        egui::Panel::left("editor_panel")
-            .resizable(true)
-            .default_size(width / 2.0)
-            .size_range(width * 0.25..=width * 0.75)
-            .show(ui, |ui| {
-                if let Some(action) = editor::toolbar(ui) {
-                    self.format(action);
-                }
-                ui.separator();
-                if self.find.open {
-                    let count = self.marks.ranges.len();
-                    if let Some(action) = self.find.show(ui, count, self.marks.current) {
-                        self.find_action(action);
-                    }
-                    ui.separator();
-                }
-                // The editor gets the keyboard back only when the find box
-                // doesn't want it.
-                let refocus = if self.refocus > 0 && !self.find.open { self.refocus_selection } else { None };
-                let view = editor::EditorView {
-                    theme: &self.theme,
-                    mono: self.mono,
-                    refocus,
-                    marks: &self.marks,
-                    scroll_to: self.scroll_to.take(), // only scroll once
-                };
-                if editor::show(ui, &mut self.text, &mut self.look, view) {
-                    self.dirty = true;
-                }
-                self.refocus = self.refocus.saturating_sub(1);
-            });
-
-        // --- right: preview (takes the remaining space) ---
-        let base = file_ops::image_base(self.path.as_deref());
-        egui::CentralPanel::default().show(ui, |ui| {
-            preview::show(ui, &mut self.cache, &self.text, &self.theme, &base);
-        });
+        // --- the main area: editor, preview, or both side by side ---
+        match self.layout {
+            Layout::Split => {
+                // Editor on the left (drag the divider to resize). The divider
+                // can move between 25% and 75% of the window width, so neither
+                // side can be squashed to nothing.
+                let width = ctx.content_rect().width();
+                egui::Panel::left("editor_panel")
+                    .resizable(true)
+                    .default_size(width / 2.0)
+                    .size_range(width * 0.25..=width * 0.75)
+                    .show(ui, |ui| self.editor_pane(ui));
+                // Preview takes the rest.
+                egui::CentralPanel::default().show(ui, |ui| self.preview_pane(ui));
+            }
+            Layout::Editor => {
+                egui::CentralPanel::default().show(ui, |ui| self.editor_pane(ui));
+            }
+            Layout::Preview => {
+                egui::CentralPanel::default().show(ui, |ui| self.preview_pane(ui));
+            }
+        }
 
         // --- dialogs (drawn last so they sit on top) ---
         if let Some(action) = self.colors.show(&ctx, &mut self.theme) {
@@ -788,6 +918,7 @@ impl eframe::App for MdReader {
         eframe::set_value(storage, "zoom", &self.ctx.zoom_factor());
         eframe::set_value(storage, "mono", &self.mono);
         eframe::set_value(storage, "theme", &pref_name(self.theme_pref));
+        eframe::set_value(storage, "layout", &self.layout.name());
         eframe::set_value(storage, "recent", &self.recent);
     }
 }

@@ -120,37 +120,62 @@ pub fn fence(text: &str, sel: Range<usize>, tag: &str) -> Edit {
 
 /// Bullet list button ("- "). See `list` for how it works.
 pub fn bullets(text: &str, sel: Range<usize>) -> Edit {
-    list(text, sel, false)
+    list(text, sel, ListKind::Bullet)
 }
 
 /// Numbered list button ("1. ", "2. " ...). See `list` for how it works.
 pub fn numbers(text: &str, sel: Range<usize>) -> Edit {
-    list(text, sel, true)
+    list(text, sel, ListKind::Number)
 }
 
-/// Turn every line in the selection into a list item.
-/// `numbered`: true = "1. 2. 3.", false = "- " bullets.
+/// Checklist button ("- [ ] "): task items that show as checkboxes in the
+/// preview. Type an x in the brackets ("- [x] ") to tick one off.
+pub fn checklist(text: &str, sel: Range<usize>) -> Edit {
+    list(text, sel, ListKind::Task)
+}
+
+/// The three kinds of list the toolbar can make.
+#[derive(Clone, Copy, PartialEq)]
+enum ListKind {
+    Bullet, // - item
+    Number, // 1. item
+    Task,   // - [ ] item
+}
+
+/// The whole lines the selection touches: (start of the first line,
+/// end of the last line). A selection ending right at the start of a line
+/// (after a triple-click, say) doesn't count that line.
+fn line_block(text: &str, sel: &Range<usize>) -> (usize, usize) {
+    let line_start = text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
+    let block_end = if sel.end > sel.start && text[..sel.end].ends_with('\n') {
+        sel.end - 1
+    } else {
+        text[sel.end..].find('\n').map_or(text.len(), |i| sel.end + i)
+    };
+    (line_start, block_end.max(line_start))
+}
+
+/// Turn every line in the selection into a list item of `kind`.
 ///
 /// - If every (non-blank) line is already that kind of list, remove the
 ///   markers (so the button toggles, like Bold).
 /// - Otherwise convert them all: plain lines get a marker, and the other
-///   kind of list is switched over (bullets <-> numbers).
+///   kinds of list are switched over (bullets, numbers, checkboxes).
 /// - Numbers count up separately for each indent level, so nested lists
 ///   (indented lines) start again at 1.
 ///
 /// Blank lines are left blank, and indentation is kept.
-fn list(text: &str, sel: Range<usize>, numbered: bool) -> Edit {
-    let line_start = text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
-    let block_end = if sel.end > sel.start && text[..sel.end].ends_with('\n') {
-        sel.end - 1 // selection ends at the start of a line: don't include it
-    } else {
-        text[sel.end..].find('\n').map_or(text.len(), |i| sel.end + i)
-    };
+fn list(text: &str, sel: Range<usize>, kind: ListKind) -> Edit {
+    let (line_start, block_end) = line_block(text, &sel);
     let lines: Vec<&str> = text[line_start..block_end].split('\n').collect();
 
-    // The marker this button makes, and the length of one already there.
+    // The length of this button's marker if a line already has one.
     // `fn(&str) -> usize` is a function we can pass around like a value.
-    let own_len: fn(&str) -> usize = if numbered { number_len } else { bullet_len };
+    let own_len: fn(&str) -> usize = match kind {
+        ListKind::Bullet => |b| if task_len(b) > 0 { 0 } else { bullet_len(b) }, // "- [ ]" isn't a plain bullet
+        ListKind::Number => number_len,
+        ListKind::Task => task_len,
+    };
 
     // Toggle off only if there's at least one line and no plain lines.
     let has_text = lines.iter().any(|l| !l.trim().is_empty());
@@ -171,22 +196,23 @@ fn list(text: &str, sel: Range<usize>, numbered: bool) -> Edit {
             if body.is_empty() {
                 // Cursor on an empty line: start a new item there.
                 // Blank lines between items are left alone.
-                return if has_text {
-                    line.to_string()
-                } else if numbered {
-                    format!("{line}1. ")
-                } else {
-                    format!("{line}- ")
+                return match (has_text, kind) {
+                    (true, _) => line.to_string(),
+                    (false, ListKind::Bullet) => format!("{line}- "),
+                    (false, ListKind::Number) => format!("{line}1. "),
+                    (false, ListKind::Task) => format!("{line}- [ ] "),
                 };
             }
 
             // The text after any list marker that's already there.
-            let content = &body[bullet_len(body).max(number_len(body))..];
+            let content = &body[bullet_len(body).max(number_len(body)).max(task_len(body))..];
             if all_ours {
                 return format!("{indent}{content}"); // toggle off
             }
-            if !numbered {
-                return format!("{indent}- {content}");
+            match kind {
+                ListKind::Bullet => return format!("{indent}- {content}"),
+                ListKind::Task => return format!("{indent}- [ ] {content}"),
+                ListKind::Number => {} // numbered below
             }
             // Next number for this indent level: forget deeper levels,
             // then count up (or start at 1).
@@ -218,6 +244,106 @@ fn bullet_len(body: &str) -> usize {
     } else {
         0
     }
+}
+
+/// Length of a checkbox marker ("- [ ] ", "- [x] ") at the start of `body`.
+/// 0 if it isn't one.
+fn task_len(body: &str) -> usize {
+    let after = &body[bullet_len(body)..];
+    let is_task = bullet_len(body) > 0
+        && (after.starts_with("[ ] ") || after.starts_with("[x] ") || after.starts_with("[X] "));
+    if is_task { bullet_len(body) + 4 } else { 0 }
+}
+
+/// Quote button: put "> " in front of every line in the selection, or
+/// take it off again if they all have it (toggle).
+/// Blank lines inside a quote get a bare ">" so the quote doesn't break in two.
+pub fn quote(text: &str, sel: Range<usize>) -> Edit {
+    let (line_start, block_end) = line_block(text, &sel);
+    let lines: Vec<&str> = text[line_start..block_end].split('\n').collect();
+    let has_text = lines.iter().any(|l| !l.trim().is_empty());
+    let all_quoted = has_text && lines.iter().all(|l| l.trim_start().starts_with('>'));
+
+    let block: String = lines
+        .iter()
+        .map(|line| {
+            let body = line.trim_start();
+            if all_quoted {
+                // "> text" -> "text", ">" -> ""
+                let rest = &body[1..];
+                rest.strip_prefix(' ').unwrap_or(rest).to_string()
+            } else if body.is_empty() {
+                if has_text { ">".to_string() } else { "> ".to_string() }
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let out = format!("{}{block}{}", &text[..line_start], &text[block_end..]);
+    let end = line_start + block.len();
+    Edit { text: out, selection: end..end }
+}
+
+/// Callout box (GitHub style), e.g. a warning:
+///
+/// ```text
+/// > [!WARNING]
+/// > This reboots the switch.
+/// ```
+///
+/// `kind` is NOTE, TIP, IMPORTANT, WARNING or CAUTION. The selected lines
+/// go inside the box; with nothing selected the cursor lands inside it.
+pub fn callout(text: &str, sel: Range<usize>, kind: &str) -> Edit {
+    let (line_start, block_end) = line_block(text, &sel);
+    let body: Vec<String> = text[line_start..block_end]
+        .split('\n')
+        .map(|line| if line.trim().is_empty() { ">".to_string() } else { format!("> {line}") })
+        .collect();
+    let empty = text[line_start..block_end].trim().is_empty();
+    let inner = if empty { "> ".to_string() } else { body.join("\n") };
+    let block = format!("> [!{kind}]\n{inner}");
+    let out = format!("{}{block}{}", &text[..line_start], &text[block_end..]);
+    let end = line_start + block.len();
+    Edit { text: out, selection: end..end }
+}
+
+/// Clear formatting: remove bold, italic, strikethrough and `code` marks
+/// from the selection, including marks right around it (so selecting just
+/// the word inside **word** works too). With nothing selected, the word
+/// under the cursor is cleared.
+///
+/// Underscores inside words are left alone, so names like
+/// `ip_address` or `MGMT_VLAN` survive.
+pub fn clear_format(text: &str, sel: Range<usize>) -> Edit {
+    let (mut start, mut end) = (sel.start, sel.end);
+
+    // Nothing selected: take the whole word (up to spaces) around the cursor.
+    if start == end {
+        start = text[..start].rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        end = text[end..].find(char::is_whitespace).map_or(text.len(), |i| end + i);
+    }
+
+    // Widen over marks that sit right outside the selection, as long as the
+    // same mark is on both sides: "**" + "word" + "**".
+    const MARKS: [&str; 6] = ["**", "__", "~~", "*", "_", "`"];
+    while let Some(m) = MARKS
+        .iter()
+        .find(|m| text[..start].ends_with(**m) && text[end..].starts_with(**m))
+    {
+        start -= m.len();
+        end += m.len();
+    }
+
+    // Remove the marks from the text in between.
+    let inner = &text[start..end];
+    let mut cleaned: String = inner.replace("**", "").replace("~~", "").replace(['*', '`'], "");
+    // Underscores only at the very start or end (that's _italic_ or __bold__);
+    // ones in the middle are part of names.
+    cleaned = cleaned.trim_matches('_').to_string();
+
+    let out = format!("{}{cleaned}{}", &text[..start], &text[end..]);
+    Edit { text: out, selection: start..start + cleaned.len() }
 }
 
 /// Length of a number marker ("1. " or "12) ") at the start of `body`.
@@ -341,6 +467,61 @@ mod tests {
         assert_eq!(run("[1. one\n  2) two]", bullets), "- one\n  - two[]");
         // Empty line: start a new bullet with the cursor after it.
         assert_eq!(run("a\n[]", bullets), "a\n- []");
+    }
+
+    #[test]
+    fn strikethrough_toggles() {
+        let strike = |t: &str, s| wrap(t, s, "~~", "~~", "strikethrough");
+        assert_eq!(run("old [vlan] 20", strike), "old ~~[vlan]~~ 20");
+        assert_eq!(run("old ~~[vlan]~~ 20", strike), "old [vlan] 20");
+    }
+
+    #[test]
+    fn clears_formatting() {
+        // Marks around the selection are removed too.
+        assert_eq!(run("a **[bold]** b", clear_format), "a [bold] b");
+        assert_eq!(run("a [**bold** and *it*] b", clear_format), "a [bold and it] b");
+        assert_eq!(run("x ~~[gone]~~", clear_format), "x [gone]");
+        assert_eq!(run("x `[code]`", clear_format), "x [code]");
+        // Nothing selected: the word under the cursor.
+        assert_eq!(run("set ***imp[]ortant*** now", clear_format), "set [important] now");
+        // Underscores inside names stay; _italic_ around a word goes.
+        assert_eq!(run("[_MGMT_VLAN_]", clear_format), "[MGMT_VLAN]");
+    }
+
+    #[test]
+    fn checklists() {
+        // Checkboxes use [ ] themselves, so these are checked directly
+        // (the `run` helper uses [ ] to mark the selection).
+        // f(text, whole text selected) -> new text
+        let all = |f: fn(&str, Range<usize>) -> Edit, t: &str| f(t, 0..t.len()).text;
+        assert_eq!(all(checklist, "backup\nupgrade"), "- [ ] backup\n- [ ] upgrade");
+        // Bullets and numbers become checkboxes.
+        assert_eq!(all(checklist, "- a\n2. b"), "- [ ] a\n- [ ] b");
+        // Already a checklist (ticked or not): toggle off.
+        assert_eq!(all(checklist, "- [x] a\n- [ ] b"), "a\nb");
+        // The bullet button turns checkboxes back into plain bullets.
+        assert_eq!(all(bullets, "- [ ] a"), "- a");
+        // Empty line: a new checkbox, cursor after it.
+        let e = checklist("", 0..0);
+        assert_eq!((e.text.as_str(), e.selection), ("- [ ] ", 6..6));
+    }
+
+    #[test]
+    fn quotes() {
+        assert_eq!(run("[one\n\ntwo]", quote), "> one\n>\n> two[]");
+        assert_eq!(run("[> one\n>\n> two]", quote), "one\n\ntwo[]");
+        assert_eq!(run("[]", quote), "> []");
+    }
+
+    #[test]
+    fn callouts() {
+        // [!WARNING] has brackets too: check directly.
+        let t = "Reboots the switch";
+        assert_eq!(callout(t, 0..t.len(), "WARNING").text, "> [!WARNING]\n> Reboots the switch");
+        let e = callout("a\n", 2..2, "NOTE");
+        assert_eq!(e.text, "a\n> [!NOTE]\n> ");
+        assert_eq!(e.selection, e.text.len()..e.text.len()); // cursor inside the box
     }
 
     #[test]

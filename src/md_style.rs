@@ -20,6 +20,7 @@ pub enum Style {
     Url,
     ListBullet,
     Quote,
+    Fence,                  // the ``` lines that open and close a code block
     CodeBlock,              // inside ``` ... ``` for languages we don't color
     Config(highlight::Kind), // inside ```cisco / ```junos: same colors as the preview
 }
@@ -41,7 +42,7 @@ pub fn style(text: &str) -> Vec<(Range<usize>, Style)> {
         if let Some((ch, len, lang)) = fence {
             let closes = matches!(fence_here, Some((c, l, tag)) if c == ch && l >= len && tag.is_empty());
             if closes {
-                out.push((start..pos, Style::Marker));
+                out.push((start..pos, Style::Fence));
                 fence = None;
             } else if let Some(lang) = lang {
                 // Reuse the cisco/junos highlighter, one line at a time.
@@ -59,7 +60,7 @@ pub fn style(text: &str) -> Vec<(Range<usize>, Style)> {
         // --- opening fence ---
         if let Some((ch, len, tag)) = fence_here {
             fence = Some((ch, len, Lang::from_tag(tag)));
-            out.push((start..pos, Style::Marker));
+            out.push((start..pos, Style::Fence));
             continue;
         }
 
@@ -69,6 +70,36 @@ pub fn style(text: &str) -> Vec<(Range<usize>, Style)> {
         }
     }
     out
+}
+
+/// Where the fenced code blocks are: one byte range per block, from the
+/// start of its opening ``` line to the end of its closing ``` line (or the
+/// end of the text if it's never closed). The editor draws a dark
+/// "terminal" band behind each one.
+pub fn code_blocks(text: &str) -> Vec<Range<usize>> {
+    let mut blocks = Vec::new();
+    let mut pos = 0;
+    let mut open: Option<(char, usize, usize)> = None; // (fence char, length, block start)
+    for line in text.split_inclusive('\n') {
+        let start = pos;
+        pos += line.len();
+        let fence_here = parse_fence(line.trim_end_matches(['\n', '\r']));
+        match (open, fence_here) {
+            // Inside a block: is this the closing fence?
+            (Some((ch, len, block_start)), Some((c, l, tag))) if c == ch && l >= len && tag.is_empty() => {
+                blocks.push(block_start..pos);
+                open = None;
+            }
+            (Some(_), _) => {}
+            // Outside: an opening fence starts a block.
+            (None, Some((ch, len, _))) => open = Some((ch, len, start)),
+            (None, None) => {}
+        }
+    }
+    if let Some((_, _, block_start)) = open {
+        blocks.push(block_start..text.len());
+    }
+    blocks
 }
 
 /// Style one ordinary (non-code-block) line.
@@ -265,6 +296,15 @@ mod tests {
         assert_eq!(style_of(t, "interface"), Style::Config(highlight::Kind::Command));
         assert_eq!(style_of(t, "Gi0/1"), Style::Config(highlight::Kind::Interface));
         assert_eq!(style_of(t, "print(1)\n"), Style::CodeBlock);
-        assert_eq!(style_of(t, "```cisco\n"), Style::Marker);
+        assert_eq!(style_of(t, "```cisco\n"), Style::Fence);
+    }
+
+    #[test]
+    fn finds_code_blocks() {
+        let t = "intro\n```cisco\nhostname R1\n```\ntext\n```\nopen";
+        // super:: = the real code_blocks, not the test of the same name above.
+        let blocks: Vec<&str> = super::code_blocks(t).into_iter().map(|r| &t[r]).collect();
+        // The second block is never closed: it runs to the end.
+        assert_eq!(blocks, vec!["```cisco\nhostname R1\n```\n", "```\nopen"]);
     }
 }
