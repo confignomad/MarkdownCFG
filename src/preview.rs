@@ -302,11 +302,33 @@ pub fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, view: Pr
             // Everything is measured from the top of the preview's content,
             // which is where the scroll offset is measured from too.
             let top = ui.min_rect().top();
+            let visible = ui.clip_rect();
             let mut map = Vec::with_capacity(pieces.len());
 
             for (i, (start, segment)) in pieces.iter().enumerate() {
                 // Each piece runs until the next one starts.
                 let end = pieces.get(i + 1).map_or(text.len(), |(next, _)| *next);
+                let source = *start..end;
+                let y = ui.cursor().top();
+
+                // How tall this piece was last time, if it is still the same
+                // piece. Drawing a piece means parsing and laying out its
+                // Markdown, so on a long document most of the work is for
+                // text nobody can see: leave a gap of the same height
+                // instead, and everything below it stays where it was.
+                let was_tall = state
+                    .pieces
+                    .get(i)
+                    .filter(|(before, _)| *before == source)
+                    .map(|(_, y)| y.end - y.start);
+                if let Some(height) = was_tall
+                    && (y + height < visible.top() || y > visible.bottom())
+                {
+                    ui.add_space(height);
+                    map.push((source, y - top..y + height - top));
+                    continue;
+                }
+
                 // push_id gives each piece its own ID so egui doesn't
                 // mix up widgets from different pieces.
                 let drawn = ui.push_id(i, |ui| match segment {
@@ -328,7 +350,7 @@ pub fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, view: Pr
                     }
                 });
                 let rect = drawn.response.rect;
-                map.push((*start..end, rect.top() - top..rect.bottom() - top));
+                map.push((source, rect.top() - top..rect.bottom() - top));
             }
             *state = PreviewState { pieces: map };
         });
