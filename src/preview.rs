@@ -26,7 +26,82 @@ pub enum Segment<'a> {
         /// The tag after ``` as written ("python", or "" for none).
         tag: &'a str,
         body: &'a str,
+        /// How far the opening ``` was indented. A block written inside a
+        /// list item is indented to sit under the item's text; that indent
+        /// belongs to the Markdown, not to the config, so it comes off
+        /// again before the block is drawn.
+        indent: usize,
     },
+}
+
+/// How far in the text of the current list item starts, in spaces.
+///
+/// A fence may be up to three spaces further in than whatever contains
+/// it. At the top of the document that means three. Inside `1. `, whose
+/// text starts three in, it means three *past* that - so the usual
+/// four-space indent under a numbered item is still a fence, and not a
+/// plain indented code block.
+#[derive(Default)]
+struct ListIndent(usize);
+
+impl ListIndent {
+    /// What a fence on the next line is measured against.
+    fn base(&self) -> usize {
+        self.0
+    }
+
+    /// Follow one line of the document.
+    fn follow(&mut self, line: &str) {
+        let line = line.trim_end_matches(['\n', '\r']);
+        if line.trim().is_empty() {
+            return; // a blank line doesn't end a list item
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if let Some(text_starts_at) = item_text_indent(&line[indent..], indent) {
+            self.0 = text_starts_at;
+        } else if indent < self.0 {
+            // Less indented than the item's text and not a new item: the
+            // list has ended and we're back at the top level.
+            self.0 = 0;
+        }
+    }
+}
+
+/// For a line that starts a list item, where its text begins.
+/// `-  Step one` starts a list item whose text begins three in.
+fn item_text_indent(rest: &str, indent: usize) -> Option<usize> {
+    let marker = if rest.starts_with(['-', '*', '+']) {
+        1
+    } else {
+        // `1.` or `1)`, up to nine digits as CommonMark allows.
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits == 0 || digits > 9 || !rest[digits..].starts_with(['.', ')']) {
+            return None;
+        }
+        digits + 1
+    };
+    let after = &rest[marker..];
+    // A marker has to be followed by a space, or be an empty item.
+    if !after.is_empty() && !after.starts_with([' ', '\t']) {
+        return None;
+    }
+    let spaces = after.len() - after.trim_start_matches(' ').len();
+    // An empty item, or one followed by a lot of space, still starts its
+    // text one space after the marker.
+    Some(indent + marker + spaces.clamp(1, 4))
+}
+
+/// The fenced block we are inside while scanning.
+struct Open<'a> {
+    tag: &'a str,
+    ch: char,
+    len: usize,
+    /// Where the block's text begins.
+    body_start: usize,
+    /// Indent of the opening fence, taken off each line when it's drawn.
+    indent: usize,
+    /// What that fence was measured against (the list item's text start).
+    base: usize,
 }
 
 /// Cut the document into Markdown pieces and code blocks.
@@ -38,49 +113,65 @@ pub fn split(text: &str) -> Vec<Segment<'_>> {
     let mut segments = Vec::new();
     let mut md_start = 0; // where the current Markdown piece began
     let mut pos = 0; // byte position of the current line
-    // When inside a code block: (tag, fence, body start).
     // Everything up to the matching closing fence belongs to the block, so a
     // ```cisco line shown *inside* a ````markdown example stays text.
-    let mut open: Option<(&str, (char, usize), usize)> = None;
+    let mut open: Option<Open> = None;
+    let mut list = ListIndent::default();
 
     for line in text.split_inclusive('\n') {
         let line_start = pos;
         pos += line.len();
-        let fence = parse_fence(line);
 
-        if let Some((tag, fence_open, body_start)) = open {
-            if is_closing(fence, fence_open) {
-                let body = &text[body_start..line_start];
-                segments.push(Segment::Code { lang: Lang::from_tag(tag), tag, body });
+        if let Some(block) = &open {
+            // The closing fence is measured the same way the opening one was.
+            if is_closing(parse_fence(line, block.base), block.ch, block.len) {
+                let body = &text[block.body_start..line_start];
+                segments.push(Segment::Code {
+                    lang: Lang::from_tag(block.tag),
+                    tag: block.tag,
+                    body,
+                    indent: block.indent,
+                });
                 open = None;
                 md_start = pos;
             }
             continue;
         }
 
-        if let Some((ch, len, tag)) = fence {
+        // Follow the list structure first: this line may start an item, or
+        // be far enough left to have ended one.
+        list.follow(line);
+        if let Some((ch, len, tag, indent)) = parse_fence(line, list.base()) {
             if md_start < line_start {
                 segments.push(Segment::Markdown(&text[md_start..line_start]));
             }
-            open = Some((tag, (ch, len), pos));
+            open = Some(Open { tag, ch, len, body_start: pos, indent, base: list.base() });
         }
     }
 
     // Reached the end of the file.
-    if let Some((tag, _, body_start)) = open {
+    if let Some(block) = open {
         // Block never closed: show what we have (like GitHub does).
-        segments.push(Segment::Code { lang: Lang::from_tag(tag), tag, body: &text[body_start..] });
+        segments.push(Segment::Code {
+            lang: Lang::from_tag(block.tag),
+            tag: block.tag,
+            body: &text[block.body_start..],
+            indent: block.indent,
+        });
     } else if md_start < text.len() {
         segments.push(Segment::Markdown(&text[md_start..]));
     }
     segments
 }
 
-/// If `line` is a code fence (``` or ~~~, up to 3 spaces of indent),
-/// return (fence char, fence length, language tag).
-fn parse_fence(line: &str) -> Option<(char, usize, &str)> {
+/// If `line` is a code fence (``` or ~~~), return its character, its
+/// length, the language tag and how far it is indented.
+///
+/// `base` is where the text of the list item containing it starts, or 0
+/// at the top level: a fence may sit up to three spaces past that.
+fn parse_fence(line: &str, base: usize) -> Option<(char, usize, &str, usize)> {
     let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
+    if indent < base || indent - base > 3 {
         return None;
     }
     let rest = &line[indent..];
@@ -93,13 +184,33 @@ fn parse_fence(line: &str) -> Option<(char, usize, &str)> {
         return None;
     }
     let tag = rest[len..].split_whitespace().next().unwrap_or("");
-    Some((ch, len, tag))
+    Some((ch, len, tag, indent))
 }
 
 /// A closing fence uses the same character, is at least as long as the
 /// opening one, and has nothing after it.
-fn is_closing(fence: Option<(char, usize, &str)>, open: (char, usize)) -> bool {
-    matches!(fence, Some((ch, len, tag)) if ch == open.0 && len >= open.1 && tag.is_empty())
+fn is_closing(fence: Option<(char, usize, &str, usize)>, ch_open: char, len_open: usize) -> bool {
+    matches!(fence, Some((ch, len, tag, _)) if ch == ch_open && len >= len_open && tag.is_empty())
+}
+
+/// Take up to `n` leading spaces off every line.
+///
+/// A block indented under a list item carries that indent on every line;
+/// the config itself starts at the fence's indent, so this gives back the
+/// text as it was written, with its own indentation intact.
+fn dedent(code: &str, n: usize) -> String {
+    if n == 0 {
+        return code.to_string();
+    }
+    let mut out = String::with_capacity(code.len());
+    for (i, line) in code.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        out.push_str(&line[spaces.min(n)..]);
+    }
+    out
 }
 
 /// Draw the whole preview.
@@ -150,7 +261,9 @@ pub fn show(
                             .alerts(alerts())
                             .show(ui, cache, &md);
                     }
-                    Segment::Code { lang, tag, body } => code_block(ui, body, lang, tag, theme),
+                    Segment::Code { lang, tag, body, indent } => {
+                        code_block(ui, body, lang, tag, theme, indent)
+                    }
                 });
             }
         });
@@ -237,12 +350,15 @@ const CORNER: u8 = 6;
 /// Draw one cisco/junos/bash block like a small terminal window:
 /// a title bar with the language and a Copy button (copies just the
 /// config), then the colored text on a near-black background.
-fn code_block(ui: &mut egui::Ui, body: &str, lang: Option<Lang>, tag: &str, theme: &Theme) {
+fn code_block(ui: &mut egui::Ui, body: &str, lang: Option<Lang>, tag: &str, theme: &Theme, indent: usize) {
     // A LayoutJob is a piece of text where each part can have its own
     // color/font. We add one part per highlighted token.
     let mut job = LayoutJob::default();
     let font = FontId::monospace(13.0);
-    let code = body.trim_end_matches('\n');
+    // A block written inside a list item is indented to sit under the
+    // item's text; that indent is Markdown, not config, so take it off.
+    let dedented = dedent(body.trim_end_matches('\n'), indent);
+    let code = dedented.as_str();
     match lang {
         Some(lang) => {
             for (piece, kind) in highlight::highlight(code, lang) {
@@ -289,7 +405,8 @@ fn code_block(ui: &mut egui::Ui, body: &str, lang: Option<Lang>, tag: &str, them
                                     .fill(egui::Color32::from_gray(60))
                                     .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(90)));
                                 if ui.add(copy).on_hover_text("Copy this block (just the config)").clicked() {
-                                    ui.ctx().copy_text(body.to_string());
+                                    // Copy what's shown, without the list indent.
+                                    ui.ctx().copy_text(code.to_string());
                                 }
                             });
                         });
@@ -319,10 +436,61 @@ mod tests {
             split(doc),
             vec![
                 Segment::Markdown("# Title\n\n"),
-                Segment::Code { lang: Some(Lang::Cisco), tag: "cisco", body: "hostname R1\n" },
+                Segment::Code { lang: Some(Lang::Cisco), tag: "cisco", body: "hostname R1\n", indent: 0 },
                 Segment::Markdown("\nAfter\n"),
             ]
         );
+    }
+
+    /// Just the tags of the code blocks a document splits into.
+    fn blocks(doc: &str) -> Vec<(&str, usize)> {
+        split(doc)
+            .into_iter()
+            .filter_map(|s| match s {
+                Segment::Code { tag, indent, .. } => Some((tag, indent)),
+                Segment::Markdown(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fence_indented_under_a_list_item() {
+        // Four spaces under "1. " is a fence: the item's text starts three
+        // in, so the fence is only one space past its container.
+        let doc = "1. First step:\n\n    ```cisco\n    hostname R1\n    ```\n\n2. Second step.\n";
+        assert_eq!(blocks(doc), vec![("cisco", 4)]);
+        // Two spaces under "- " likewise.
+        let doc = "- Step one:\n\n  ```bash\n  echo hi\n  ```\n";
+        assert_eq!(blocks(doc), vec![("bash", 2)]);
+    }
+
+    #[test]
+    fn four_spaces_at_the_top_level_is_not_a_fence() {
+        // No list to sit under: four spaces means an indented code block,
+        // which egui_commonmark draws itself.
+        let doc = "Some text.\n\n    ```cisco\n    hostname R1\n    ```\n";
+        assert_eq!(blocks(doc), vec![]);
+        assert!(matches!(split(doc).as_slice(), [Segment::Markdown(_)]));
+    }
+
+    #[test]
+    fn a_list_that_has_ended_stops_counting() {
+        // The paragraph is back at the left, so the fence after it is a
+        // top-level one and four spaces would be too far in.
+        let doc = "- Step one\n\nBack to a paragraph.\n\n    ```cisco\n    hostname R1\n    ```\n";
+        assert_eq!(blocks(doc), vec![]);
+    }
+
+    #[test]
+    fn the_list_indent_comes_off_the_block() {
+        // Only the fence's own indent goes: the config keeps its shape.
+        assert_eq!(dedent("interface Gi1/0/1\n ip address 10.0.0.1\n", 0), "interface Gi1/0/1\n ip address 10.0.0.1\n");
+        assert_eq!(
+            dedent("    interface Gi1/0/1\n     ip address 10.0.0.1\n", 4),
+            "interface Gi1/0/1\n ip address 10.0.0.1\n"
+        );
+        // A line that is less indented than the fence just loses what it has.
+        assert_eq!(dedent("  short\n    normal\n", 4), "short\nnormal\n");
     }
 
     #[test]
@@ -356,9 +524,9 @@ mod tests {
     fn other_languages_are_plain_code_blocks() {
         // Still drawn as a terminal block, just without colors.
         let doc = "```python\nprint(1)\n```\n";
-        assert_eq!(split(doc), vec![Segment::Code { lang: None, tag: "python", body: "print(1)\n" }]);
+        assert_eq!(split(doc), vec![Segment::Code { lang: None, tag: "python", body: "print(1)\n", indent: 0 }]);
         let doc = "```\nshow version\n```\n";
-        assert_eq!(split(doc), vec![Segment::Code { lang: None, tag: "", body: "show version\n" }]);
+        assert_eq!(split(doc), vec![Segment::Code { lang: None, tag: "", body: "show version\n", indent: 0 }]);
     }
 
     #[test]
@@ -368,7 +536,7 @@ mod tests {
         let doc = "````markdown\n```cisco\nhostname R1\n```\n````\n";
         assert_eq!(
             split(doc),
-            vec![Segment::Code { lang: None, tag: "markdown", body: "```cisco\nhostname R1\n```\n" }]
+            vec![Segment::Code { lang: None, tag: "markdown", body: "```cisco\nhostname R1\n```\n", indent: 0 }]
         );
     }
 
@@ -377,7 +545,7 @@ mod tests {
         let doc = "~~~junos\nset system host-name R2\n";
         assert_eq!(
             split(doc),
-            vec![Segment::Code { lang: Some(Lang::Junos), tag: "junos", body: "set system host-name R2\n" }]
+            vec![Segment::Code { lang: Some(Lang::Junos), tag: "junos", body: "set system host-name R2\n", indent: 0 }]
         );
     }
 
