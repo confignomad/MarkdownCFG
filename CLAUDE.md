@@ -66,6 +66,11 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
   a reserved shape slot under the TextEdit (`editor::code_bands`).
 - Text edits made by the app (toolbar, Replace) go through `record_edit` in app.rs
   so Ctrl+Z / Ctrl+Y can undo them.
+- A toolbar button takes the keyboard from the editor, and the selection goes with
+  it: `editor::show` reports the selection only while the editor has focus, app.rs
+  keeps the last one in `last_selection`, and `editor::apply` uses that when the
+  editor isn't focused. Without it every selection-based action (Bold, fence,
+  Table > From selection) acted on an empty range at the end of the file.
 - egui's built-in fonts have no emoji/symbol glyphs (we skip the emoji fonts to stay
   small): draw icons by hand (see `about::info_button`) or use text labels.
 - App icon = Ron's personal brand mark (assets/). Keep the core mark unchanged.
@@ -107,12 +112,6 @@ keep it updated with each release.
   lay out only what's visible, which egui's TextEdit doesn't do. Monospace is
   ~15% cheaper than the proportional font (1.00s vs 1.17s).
 - Next (v0.10):
-  - Bug: `editor::apply` reads the TextEdit's cursor range and falls back to a
-    collapsed cursor at the end of the text when it is None. Clicking a toolbar
-    button or menu drops that range, so a selection-based action (Bold, fence,
-    Table > From selection) runs against nothing. Reproduced with Table >
-    From selection on selected CSV rows. Fix: keep the last selection the editor
-    had while focused, and pass that to `apply`.
   - Publish check: replace secrets with a placeholder, as addresses and AS
     numbers already are (they are listed but not replaceable today).
   - python blocks, HTML/PDF export.

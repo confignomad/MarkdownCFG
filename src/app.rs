@@ -65,6 +65,9 @@ pub struct MdReader {
     /// moved this frame - that's when the preview follows along.
     editor_top: usize,
     follow_preview: bool,
+    /// The selection the editor had while it still had the keyboard, so a
+    /// toolbar button knows what you had picked out.
+    last_selection: Option<egui::text_selection::CCursorRange>,
     /// View > Preview follows the editor. Off leaves the two panes to be
     /// scrolled on their own.
     sync_scroll: bool,
@@ -135,6 +138,7 @@ impl MdReader {
             scroll_top_preview: false,
             editor_top: 0,
             follow_preview: false,
+            last_selection: None,
             sync_scroll: cc.storage.and_then(|s| eframe::get_value(s, "sync_scroll")).unwrap_or(true),
             preview_state: preview::PreviewState::default(),
             last_title: String::new(),
@@ -367,7 +371,7 @@ impl MdReader {
         };
         let to_table = matches!(action, Action::TableFromSelection);
         let before = self.text.clone();
-        self.refocus_selection = Some(editor::apply(&self.ctx, &mut self.text, action));
+        self.refocus_selection = Some(editor::apply(&self.ctx, &mut self.text, action, self.last_selection));
         if to_table && self.text == before {
             self.status = "Table from selection: select rows copied from Excel (tabs) or a CSV file (commas) first".into();
         }
@@ -743,6 +747,11 @@ impl MdReader {
         // reader can still scroll the preview on its own.
         self.follow_preview = shown.top != self.editor_top;
         self.editor_top = shown.top;
+        // Only while the editor had the keyboard: once a menu takes it,
+        // keep the last one rather than losing it.
+        if shown.selection.is_some() {
+            self.last_selection = shown.selection;
+        }
         self.refocus = self.refocus.saturating_sub(1);
     }
 

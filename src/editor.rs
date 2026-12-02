@@ -503,6 +503,11 @@ pub struct Shown {
     /// Which byte of the text is at the top of the view. The preview
     /// follows this so the two panes show the same part of the document.
     pub top: usize,
+    /// What was selected while the editor had the keyboard, or None if
+    /// it didn't. Clicking a toolbar button takes the keyboard away and
+    /// the selection goes with it, so app.rs keeps the last one and
+    /// hands it back when a button asks what to work on.
+    pub selection: Option<CCursorRange>,
 }
 
 /// Draw the editor.
@@ -511,6 +516,7 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
 
     let mut changed = false;
     let mut top = 0;
+    let mut selection = None;
     let mut area = egui::ScrollArea::vertical().id_salt("editor");
     if scroll_top {
         area = area.vertical_scroll_offset(0.0);
@@ -552,6 +558,9 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
                 .show(ui);
             let response = output.response.response;
             changed = response.changed();
+            if response.has_focus() {
+                selection = output.state.cursor.char_range();
+            }
             // Which line is at the top of the visible area? `clip_rect` is
             // what's on screen, `galley_pos` where the text starts, so the
             // difference is how far into the text we've scrolled.
@@ -578,7 +587,7 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
                 }
             }
         });
-    Shown { changed, top }
+    Shown { changed, top, selection }
 }
 
 /// The byte of `text` shown at the top of the editor.
@@ -605,13 +614,26 @@ fn top_byte(galley: &egui::Galley, galley_y: f32, clip_top: f32, text: &str) -> 
 /// (Undo for toolbar edits is handled in app.rs.)
 /// Returns the new selection, so the app can restore it when the editor
 /// gets keyboard focus back.
-pub fn apply(ctx: &egui::Context, text: &mut String, action: Action) -> CCursorRange {
+pub fn apply(
+    ctx: &egui::Context,
+    text: &mut String,
+    action: Action,
+    remembered: Option<CCursorRange>,
+) -> CCursorRange {
     let mut state = egui::TextEdit::load_state(ctx, editor_id()).unwrap_or_default();
 
-    // The selection, in characters (egui) -> converted to bytes (Rust strings).
+    // Where to work. A toolbar button or menu takes the keyboard from the
+    // editor, and the selection it had goes with it: ask the editor only
+    // while it still has the keyboard, and otherwise use the one app.rs
+    // remembered from the last frame it did. Without this, selecting a few
+    // lines and clicking Bold, a fence, or Table > From selection acted on
+    // an empty selection at the end of the file - so nothing happened.
+    let live = ctx.memory(|m| m.has_focus(editor_id()));
     let old_range = state
         .cursor
         .char_range()
+        .filter(|_| live)
+        .or(remembered)
         .unwrap_or_else(|| CCursorRange::one(CCursor::end_of_str(text)));
     let [a, b] = old_range.sorted_cursors();
     let sel = format::char_to_byte(text, a.index.0)..format::char_to_byte(text, b.index.0);
@@ -689,3 +711,34 @@ pub fn reset(ctx: &egui::Context) {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bug this guards against: clicking a toolbar button takes the
+    /// keyboard from the editor, and the selection went with it, so the
+    /// action ran against an empty selection at the end of the file -
+    /// selecting lines and clicking Bold, a fence, or Table > From
+    /// selection did nothing at all.
+    #[test]
+    fn a_toolbar_action_uses_the_remembered_selection() {
+        let ctx = egui::Context::default();
+        let mut text = "one\ntwo\n".to_string();
+        // What the editor had before the click: the word "one".
+        let had = CCursorRange::two(CCursor::new(0), CCursor::new(3));
+
+        apply(&ctx, &mut text, Action::Bold, Some(had));
+        assert_eq!(text, "**one**\ntwo\n");
+    }
+
+    /// With nothing remembered it still has to do something sensible:
+    /// Bold with no selection puts a placeholder at the cursor.
+    #[test]
+    fn with_nothing_remembered_it_falls_back() {
+        let ctx = egui::Context::default();
+        let mut text = "one\n".to_string();
+        apply(&ctx, &mut text, Action::Bold, None);
+        assert!(text.starts_with("one\n**"), "{text}");
+    }
+}

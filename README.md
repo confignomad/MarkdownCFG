@@ -289,12 +289,6 @@ Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~str
 
 **Next (v0.10)**
 
-- **Bug: a toolbar button doesn't see what you selected.** Select several lines,
-  then click Bold, a fence or **Table > From selection**, and nothing happens -
-  the selection is lost when the button or menu takes focus, so the action runs
-  against an empty selection at the end of the file. It is why turning pasted
-  CSV rows into a table appears to do nothing. The editor needs to remember the
-  last selection it had and hand that to the toolbar.
 - **Publish check: replace secrets, not just list them.** Swap each password,
   key, community string and hash for a placeholder such as `{{ secret }}`, the
   way addresses and AS numbers are already swapped. They are listed today but
