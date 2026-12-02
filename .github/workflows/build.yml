@@ -64,6 +64,25 @@ jobs:
       - name: Build
         run: cargo build --release
 
+      # The Linux build must start on machines older than this one. A Rust
+      # binary needs the glibc it was built on, and asking for a newer one
+      # than the reader has means it never starts - which is exactly what
+      # happened up to v0.9.1, built on ubuntu-latest and asking for 2.43.
+      # Building here asks for 2.35, so anything past that is a regression.
+      - name: The Linux build must not need a newer glibc than 2.35
+        if: runner.os == 'Linux'
+        run: |
+          limit=2.35
+          needs=$(objdump -T target/release/MarkdownCFG \
+                  | grep -oE 'GLIBC_2\.[0-9]+' | sed 's/GLIBC_//' | sort -V | tail -1)
+          echo "needs glibc $needs, limit $limit"
+          highest=$(printf '%s\n%s\n' "$needs" "$limit" | sort -V | tail -1)
+          if [ "$highest" != "$limit" ]; then
+            echo "::error::This build needs glibc $needs, so it will not start on anything older. Check which runner image the Linux job uses."
+            exit 1
+          fi
+          echo "Good: it runs on glibc $limit and newer."
+
       # The .exe must carry the C runtime inside it (.cargo/config.toml sets
       # +crt-static), so it starts on a PC with no Visual C++ Redistributable.
       # A DLL the program needs is written into the file as plain text, so
