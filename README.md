@@ -4,7 +4,15 @@ First draft: Sunday, November 29, 2026
 
 A lightweight Markdown reader/editor for network engineers.
 Editor on the left, live preview on the right, with syntax highlighting
-for Cisco, Junos and Bash.
+for Cisco, Junos, Bash, YAML and JSON.
+
+**Before you share a document, run the publish check** (Tools menu, or
+Ctrl+Shift+P). It finds every public IP address, every BGP AS number and
+every password, key, community string and hash in the file, shows you each
+one with its line, and swaps the addresses and AS numbers for the ranges
+the RFCs set aside for documentation - so a real config becomes an example
+you can publish. Secret values are never displayed, and one button adds a
+note saying what was replaced and why.
 
 ![Markdown CFG: editor on the left, live preview on the right](assets/Screenshot.png)
 
@@ -25,6 +33,18 @@ Visual C++ Redistributable installed - the build checks that every time.
 
 ## Features (v0.9.0)
 
+- **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
+  public IPv4 and IPv6 address and every password or secret (enable secret, username ...
+  secret, snmp-server community, key 7, Junos hashes, `password=...`, private keys), with
+  its line and a **Go to** button, and every BGP AS number that belongs to somebody.
+  Secret values are never shown. Public IPv6 converts to `2001:db8::/32` (subnet and host
+  kept, RFC 3849); public IPv4 to `192.0.2.x`, `198.51.100.x` and `203.0.113.x`, one per
+  /24, keeping the last octet (RFC 5737); public AS numbers to 64496-64511 (RFC 5398),
+  the same stand-in each time so a diagram still reads. Convert one or all; Ctrl+Z undoes
+  it. Private, CGNAT, loopback, link-local, multicast and documentation addresses, masks
+  and wildcards are skipped, as are private (RFC 6996) and documentation AS numbers.
+  **Add "checked" note** puts a Note box under the title saying what was replaced and
+  which RFC each range comes from.
 - **Outline panel** (View > Outline panel, remembered): every heading in the document
   down the left, indented by level. Click one to jump to it - the editor scrolls there
   and puts the cursor on it. A `#` inside a ` ```bash ` block is a shell comment, not a
@@ -64,18 +84,6 @@ Visual C++ Redistributable installed - the build checks that every time.
   Coloured: ` ```cisco `, ` ```junos `, ` ```bash ` (`sh` / `shell`), ` ```show ` for
   command output, and ` ```yaml ` (`yml`) and ` ```json ` for inventories, playbooks and
   API responses. Any other language still gets the block, in plain text.
-- **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
-  public IPv4 and IPv6 address and every password or secret (enable secret, username ...
-  secret, snmp-server community, key 7, Junos hashes, `password=...`, private keys), with
-  its line and a **Go to** button, and every BGP AS number that belongs to somebody.
-  Secret values are never shown. Public IPv6 converts to `2001:db8::/32` (subnet and host
-  kept, RFC 3849); public IPv4 to `192.0.2.x`, `198.51.100.x` and `203.0.113.x`, one per
-  /24, keeping the last octet (RFC 5737); public AS numbers to 64496-64511 (RFC 5398),
-  the same stand-in each time so a diagram still reads. Convert one or all; Ctrl+Z undoes
-  it. Private, CGNAT, loopback, link-local, multicast and documentation addresses, masks
-  and wildcards are skipped, as are private (RFC 6996) and documentation AS numbers.
-  **Add "checked" note** puts a Note box under the title saying what was replaced and
-  which RFC each range comes from.
 - **Find and replace** (Ctrl+F / Ctrl+H, or the Edit menu): a bar above the editor with
   "3 of 12" counting, every match highlighted, Match case, Replace and Replace all
   (Ctrl+Z undoes a Replace all). Text selected when you press Ctrl+F is searched for.
@@ -280,6 +288,17 @@ Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~str
 ### Planned
 
 **Next (v0.10)**
+
+- **Bug: a toolbar button doesn't see what you selected.** Select several lines,
+  then click Bold, a fence or **Table > From selection**, and nothing happens -
+  the selection is lost when the button or menu takes focus, so the action runs
+  against an empty selection at the end of the file. It is why turning pasted
+  CSV rows into a table appears to do nothing. The editor needs to remember the
+  last selection it had and hand that to the toolbar.
+- **Publish check: replace secrets, not just list them.** Swap each password,
+  key, community string and hash for a placeholder such as `{{ secret }}`, the
+  way addresses and AS numbers are already swapped. They are listed today but
+  have to be edited out by hand.
 - ` ```python ` blocks
 - Export to HTML (and PDF)
 
