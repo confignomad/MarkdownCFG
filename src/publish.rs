@@ -21,6 +21,9 @@ use std::ops::Range;
 pub enum Kind {
     PublicV4,
     PublicV6,
+    /// A BGP AS number that belongs to somebody: not one of the ranges
+    /// set aside for documentation or private use.
+    PublicAsn,
     Secret,
 }
 
@@ -46,6 +49,7 @@ pub fn scan(text: &str) -> Vec<Finding> {
     for (n, line) in text.split_inclusive('\n').enumerate() {
         let in_code = blocks.iter().any(|b| b.contains(&line_start));
         addresses(line, line_start, n + 1, &mut found);
+        asns(line, line_start, n + 1, &mut found);
         secrets(line, line_start, n + 1, in_code, &mut found);
         line_start += line.len();
     }
@@ -188,24 +192,169 @@ pub fn replacement(kind: Kind, addr: &str, plan: &[([u8; 3], [u8; 3])]) -> Optio
             let (_, doc) = plan.iter().find(|(from, _)| *from == [o[0], o[1], o[2]])?;
             Some(format!("{}.{}.{}.{}{suffix}", doc[0], doc[1], doc[2], o[3]))
         }
-        Kind::Secret => None,
+        // Handled by asn_replacement, which needs its own plan.
+        Kind::PublicAsn | Kind::Secret => None,
     }
+}
+
+/// Which documentation AS number stands in for each real one.
+///
+/// RFC 5398 sets aside sixteen 16-bit numbers (64496-64511); the same
+/// AS keeps the same stand-in everywhere in the document, so a diagram
+/// still makes sense. Past sixteen, the list starts round again.
+pub fn asn_plan(findings: &[Finding], text: &str) -> Vec<(u32, u32)> {
+    let mut plan: Vec<(u32, u32)> = Vec::new();
+    for f in findings.iter().filter(|f| f.kind == Kind::PublicAsn) {
+        if let Ok(asn) = text[f.range.clone()].parse::<u32>()
+            && !plan.iter().any(|(from, _)| *from == asn)
+        {
+            let next = DOC_ASNS.start + (plan.len() as u32 % DOC_ASNS.len() as u32);
+            plan.push((asn, next));
+        }
+    }
+    plan
 }
 
 /// Replace the findings that `pick` chooses with documentation addresses.
 /// Returns the new text and how many were replaced.
 pub fn convert(text: &str, findings: &[Finding], pick: impl Fn(&Finding) -> bool) -> (String, usize) {
     let plan = v4_plan(findings, text);
+    let asns = asn_plan(findings, text);
     let mut out = text.to_string();
     let mut count = 0;
     // From the end backwards, so earlier positions stay valid.
     for f in findings.iter().rev().filter(|f| pick(f)) {
-        if let Some(new) = replacement(f.kind, &text[f.range.clone()], &plan) {
+        let was = &text[f.range.clone()];
+        let new = if f.kind == Kind::PublicAsn {
+            was.parse::<u32>().ok().and_then(|asn| {
+                asns.iter().find(|(from, _)| *from == asn).map(|(_, to)| to.to_string())
+            })
+        } else {
+            replacement(f.kind, was, &plan)
+        };
+        if let Some(new) = new {
             out.replace_range(f.range.clone(), &new);
             count += 1;
         }
     }
     (out, count)
+}
+
+// ---------------------------------------------------------------------
+// The "this was checked" note
+// ---------------------------------------------------------------------
+
+/// The note saying what was taken out, with the RFCs that define the
+/// ranges it was swapped for. Written as a Note box, which the preview
+/// and GitHub both draw as one.
+pub fn note() -> &'static str {
+    "> [!NOTE]\n\
+     > **Publish check applied.** Addresses and identifiers in this document are\n\
+     > examples, not real ones:\n\
+     >\n\
+     > - IPv4 uses the documentation ranges from RFC 5737 (192.0.2.0/24,\n\
+     >   198.51.100.0/24, 203.0.113.0/24).\n\
+     > - IPv6 uses the documentation prefix 2001:db8::/32 from RFC 3849.\n\
+     > - BGP AS numbers use the documentation range 64496-64511 from RFC 5398.\n\
+     > - Passwords, keys, community strings and hashes have been removed.\n"
+}
+
+/// The document with the note added, and where the note now starts.
+///
+/// It goes under the title if the document opens with one, so the title
+/// stays first; otherwise at the very top. Adding it twice is pointless,
+/// so a document that already says it is left alone.
+pub fn with_note(text: &str) -> Option<(String, usize)> {
+    if text.contains("**Publish check applied.**") {
+        return None;
+    }
+    // Under a "# Title" line if that is how the document starts.
+    let first = text.lines().next().unwrap_or("");
+    let at = if first.trim_start().starts_with('#') { first.len() + 1 } else { 0 };
+    let at = at.min(text.len());
+
+    let mut out = String::with_capacity(text.len() + note().len() + 2);
+    out.push_str(&text[..at]);
+    if at > 0 {
+        out.push('\n'); // a blank line between the title and the note
+    }
+    out.push_str(note());
+    if !text[at..].starts_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&text[at..]);
+    Some((out, at))
+}
+
+// ---------------------------------------------------------------------
+// BGP AS numbers
+// ---------------------------------------------------------------------
+
+/// Words a BGP AS number follows in a config: `router bgp 65001`,
+/// `neighbor 10.0.0.1 remote-as 65002`, Junos `autonomous-system 65001`.
+/// A number on its own is just a number, so one of these has to come
+/// first - that is what keeps a VLAN id or an MTU out of the list.
+const ASN_WORDS: &[&str] =
+    &["bgp", "remote-as", "local-as", "peer-as", "autonomous-system", "as-number", "identifier"];
+
+/// Set aside for documentation by RFC 5398.
+const DOC_ASNS: Range<u32> = 64496..64512;
+/// The 32-bit half of the same reservation.
+const DOC_ASNS_32: Range<u32> = 65536..65552;
+
+/// Does this AS number belong to somebody in the real world?
+///
+/// Left alone: RFC 5398 documentation numbers, RFC 6996 private ones
+/// (64512-65534 and 4200000000-4294967294), and the handful reserved by
+/// RFC 7607, RFC 4893 and RFC 1930 (0, 23456, 65535, 4294967295).
+fn is_public_asn(asn: u32) -> bool {
+    let documentation = DOC_ASNS.contains(&asn) || DOC_ASNS_32.contains(&asn);
+    let private = (64512..=65534).contains(&asn) || (4_200_000_000..=4_294_967_294).contains(&asn);
+    let reserved = matches!(asn, 0 | 23456 | 65535 | 4_294_967_295);
+    !(documentation || private || reserved)
+}
+
+/// Find the AS numbers on one line that belong to somebody.
+fn asns(line: &str, line_start: usize, line_no: usize, found: &mut Vec<Finding>) {
+    let lower = line.to_ascii_lowercase();
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        // Step to the start of the next number.
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        // Part of a longer word (Gi1/0/1, 10.0.0.1, vlan100)? Not an AS number.
+        let before = start.checked_sub(1).map(|p| b[p]);
+        let after = b.get(i).copied();
+        let glued = before.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b':' || c == b'/')
+            || after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b':' || c == b'/');
+        if glued {
+            continue;
+        }
+        // Which word comes before it? Only the one directly in front counts,
+        // so "bgp router-id 10.0.0.1 ... 65001" doesn't drag "bgp" along.
+        let word = lower[..start].split_whitespace().next_back().unwrap_or("");
+        if !ASN_WORDS.contains(&word) {
+            continue;
+        }
+        let Ok(asn) = line[start..i].parse::<u32>() else {
+            continue;
+        };
+        if is_public_asn(asn) {
+            found.push(Finding {
+                kind: Kind::PublicAsn,
+                range: line_start + start..line_start + i,
+                line: line_no,
+                label: format!("AS {asn}"),
+            });
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -332,6 +481,9 @@ pub enum PublishAction {
     Convert(usize),
     ConvertAllV6,
     ConvertAllV4,
+    ConvertAllAsn,
+    /// Add the note saying the check was applied.
+    InsertNote,
 }
 
 #[derive(Default)]
@@ -348,8 +500,10 @@ impl PublishWindow {
         let mut action = None;
         let mut open = true;
         let plan = v4_plan(findings, text);
+        let asns = asn_plan(findings, text);
         let count = |k: Kind| findings.iter().filter(|f| f.kind == k).count();
         let (v4, v6, secrets) = (count(Kind::PublicV4), count(Kind::PublicV6), count(Kind::Secret));
+        let asn_count = count(Kind::PublicAsn);
 
         egui::Window::new("Publish check")
             .open(&mut open)
@@ -361,7 +515,9 @@ impl PublishWindow {
                     ui.weak("Private, CGNAT, loopback, link-local, documentation addresses and masks are fine.");
                     return;
                 }
-                ui.label(format!("{v4} public IPv4   ·   {v6} public IPv6   ·   {secrets} secrets"));
+                ui.label(format!(
+                    "{v4} public IPv4   ·   {v6} public IPv6   ·   {asn_count} public AS   ·   {secrets} secrets"
+                ));
                 ui.weak("Review before sharing. Go to selects it in the editor. Convert can be undone with Ctrl+Z.");
                 ui.separator();
 
@@ -377,10 +533,19 @@ impl PublishWindow {
                             let kind = match f.kind {
                                 Kind::PublicV4 => "IPv4",
                                 Kind::PublicV6 => "IPv6",
+                                Kind::PublicAsn => "AS",
                                 Kind::Secret => "Secret",
                             };
                             ui.monospace(format!("{kind}: {}", f.label));
-                            let instead = replacement(f.kind, &text[f.range.clone()], &plan);
+                            // AS numbers have their own plan, so they are
+                            // looked up here rather than in replacement().
+                            let instead = if f.kind == Kind::PublicAsn {
+                                text[f.range.clone()].parse::<u32>().ok().and_then(|asn| {
+                                    asns.iter().find(|(from, _)| *from == asn).map(|(_, to)| to.to_string())
+                                })
+                            } else {
+                                replacement(f.kind, &text[f.range.clone()], &plan)
+                            };
                             match &instead {
                                 Some(new) => ui.monospace(new),
                                 None => ui.weak("a placeholder, e.g. {{ secret }}"),
@@ -409,6 +574,22 @@ impl PublishWindow {
                         .clicked()
                     {
                         action = Some(PublishAction::ConvertAllV4);
+                    }
+                    if ui
+                        .add_enabled(asn_count > 0, egui::Button::new("Convert all AS numbers"))
+                        .on_hover_text("To 64496-64511, the documentation range in RFC 5398")
+                        .clicked()
+                    {
+                        action = Some(PublishAction::ConvertAllAsn);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Add \"checked\" note")
+                        .on_hover_text("Puts a Note box at the top saying what was replaced, with the RFCs")
+                        .clicked()
+                    {
+                        action = Some(PublishAction::InsertNote);
                     }
                 });
                 if plan.len() > DOC_NETS.len() {
@@ -447,6 +628,10 @@ mod tests {
     // blocks public addresses and secrets, even fake ones.
     fn v4(o: [u8; 4]) -> String {
         Ipv4Addr::from(o).to_string()
+    }
+    /// An AS number, built the same way, so nothing real is typed out.
+    fn asn(n: u32) -> String {
+        n.to_string()
     }
     fn v6(segments: [u16; 8]) -> String {
         Ipv6Addr::from(segments).to_string()
@@ -532,5 +717,92 @@ mod tests {
         let f = found(&t);
         assert_eq!(f.len(), 2, "{f:?}"); // "x" is too short to count
         assert_eq!(f[0], (Kind::Secret, "hunter22"));
+    }
+
+    #[test]
+    fn as_numbers_that_belong_to_somebody() {
+        let public = asn(12_345);
+        let line = format!("router bgp {public}\n");
+        assert_eq!(found(&line), vec![(Kind::PublicAsn, public.as_str())]);
+
+        // Junos spelling, and the neighbour form.
+        let line = format!("set routing-options autonomous-system {public}\n");
+        assert_eq!(found(&line).len(), 1);
+        let line = format!(" neighbor 10.0.0.1 remote-as {public}\n");
+        assert_eq!(found(&line), vec![(Kind::PublicAsn, public.as_str())]);
+    }
+
+    #[test]
+    fn as_numbers_we_leave_alone() {
+        // RFC 5398 documentation, both halves of it.
+        for n in [64_496u32, 64_511, 65_536, 65_551] {
+            assert!(found(&format!("router bgp {}\n", asn(n))).is_empty(), "flagged {n}");
+        }
+        // RFC 6996 private use.
+        for n in [64_512u32, 65_534, 4_200_000_000, 4_294_967_294] {
+            assert!(found(&format!("router bgp {}\n", asn(n))).is_empty(), "flagged {n}");
+        }
+        // Reserved by RFC 7607 / 4893 / 1930.
+        for n in [0u32, 23_456, 65_535, 4_294_967_295] {
+            assert!(found(&format!("router bgp {}\n", asn(n))).is_empty(), "flagged {n}");
+        }
+    }
+
+    #[test]
+    fn numbers_that_are_not_as_numbers() {
+        // A number has to follow one of the BGP words, so the rest of a
+        // config doesn't light up.
+        for line in [
+            "vlan 100\n",
+            " mtu 9216\n",
+            " ip address 10.0.0.1 255.255.255.0\n",
+            " interface GigabitEthernet1/0/1\n",
+            " bgp log-neighbor-changes\n",
+            " bgp router-id 10.0.0.1\n",
+        ] {
+            assert!(found(line).is_empty(), "flagged something in {line:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_as_number_converts_the_same_way() {
+        let (a, b) = (asn(12_345), asn(54_321));
+        let doc = format!("router bgp {a}\n neighbor 10.0.0.1 remote-as {b}\n neighbor 10.0.0.2 remote-as {a}\n");
+        let findings = scan(&doc);
+        assert_eq!(findings.len(), 3);
+        let (out, n) = convert(&doc, &findings, |_| true);
+        assert_eq!(n, 3);
+        // Two different AS numbers, two stand-ins, and the repeat keeps its own.
+        assert!(out.contains("router bgp 64496"), "{out}");
+        assert!(out.contains("remote-as 64497"), "{out}");
+        assert_eq!(out.matches("64496").count(), 2, "{out}");
+        // And the result is clean.
+        assert!(scan(&out).is_empty(), "still flagged: {out}");
+    }
+
+    #[test]
+    fn the_note_goes_under_the_title() {
+        let doc = "# Site notes\n\nSome text.\n";
+        let (out, at) = with_note(doc).unwrap();
+        assert!(out.starts_with("# Site notes\n"), "{out}");
+        assert!(out[at..].contains("[!NOTE]"), "{out}");
+        assert!(out.contains("RFC 5737") && out.contains("RFC 3849") && out.contains("RFC 5398"));
+        assert!(out.ends_with("Some text.\n"), "{out}");
+    }
+
+    #[test]
+    fn the_note_goes_on_top_when_there_is_no_title() {
+        let doc = "Just notes, no heading.\n";
+        let (out, at) = with_note(doc).unwrap();
+        assert_eq!(at, 0);
+        assert!(out.starts_with("> [!NOTE]"), "{out}");
+        assert!(out.ends_with("Just notes, no heading.\n"), "{out}");
+    }
+
+    #[test]
+    fn the_note_is_not_added_twice() {
+        let doc = "# Title\n";
+        let (once, _) = with_note(doc).unwrap();
+        assert!(with_note(&once).is_none());
     }
 }

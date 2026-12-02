@@ -61,14 +61,21 @@ Visual C++ Redistributable installed - the build checks that every time.
   background with a title bar (the language and a Copy button), in both the editor and the
   preview, and in both the dark and light theme. Only the display is indented: the file
   stays standard Markdown that GitHub shows the same way.
+  Coloured: ` ```cisco `, ` ```junos `, ` ```bash ` (`sh` / `shell`), ` ```show ` for
+  command output, and ` ```yaml ` (`yml`) and ` ```json ` for inventories, playbooks and
+  API responses. Any other language still gets the block, in plain text.
 - **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
   public IPv4 and IPv6 address and every password or secret (enable secret, username ...
   secret, snmp-server community, key 7, Junos hashes, `password=...`, private keys), with
-  its line and a **Go to** button. Secret values are never shown. Public IPv6 converts to
-  `2001:db8::/32` (subnet and host kept); public IPv4 converts to `192.0.2.x`,
-  `198.51.100.x` and `203.0.113.x`, one per /24, keeping the last octet. Convert one or
-  all; Ctrl+Z undoes it. Private, CGNAT, loopback, link-local, multicast and
-  documentation addresses, masks and wildcards are skipped.
+  its line and a **Go to** button, and every BGP AS number that belongs to somebody.
+  Secret values are never shown. Public IPv6 converts to `2001:db8::/32` (subnet and host
+  kept, RFC 3849); public IPv4 to `192.0.2.x`, `198.51.100.x` and `203.0.113.x`, one per
+  /24, keeping the last octet (RFC 5737); public AS numbers to 64496-64511 (RFC 5398),
+  the same stand-in each time so a diagram still reads. Convert one or all; Ctrl+Z undoes
+  it. Private, CGNAT, loopback, link-local, multicast and documentation addresses, masks
+  and wildcards are skipped, as are private (RFC 6996) and documentation AS numbers.
+  **Add "checked" note** puts a Note box under the title saying what was replaced and
+  which RFC each range comes from.
 - **Find and replace** (Ctrl+F / Ctrl+H, or the Edit menu): a bar above the editor with
   "3 of 12" counting, every match highlighted, Match case, Replace and Replace all
   (Ctrl+Z undoes a Replace all). Text selected when you press Ctrl+F is searched for.

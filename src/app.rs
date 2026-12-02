@@ -686,6 +686,17 @@ impl MdReader {
             }
             PublishAction::ConvertAllV6 => self.convert_addresses(findings, |f| f.kind == publish::Kind::PublicV6),
             PublishAction::ConvertAllV4 => self.convert_addresses(findings, |f| f.kind == publish::Kind::PublicV4),
+            PublishAction::ConvertAllAsn => {
+                self.convert_addresses(findings, |f| f.kind == publish::Kind::PublicAsn);
+            }
+            PublishAction::InsertNote => match publish::with_note(&self.text) {
+                Some((text, _)) => {
+                    let before = std::mem::replace(&mut self.text, text);
+                    self.record_edit(before);
+                    self.status = "Added the publish check note (Ctrl+Z undoes it)".into();
+                }
+                None => self.status = "The document already has that note".into(),
+            },
         }
     }
 
