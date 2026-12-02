@@ -31,7 +31,7 @@ Ready-made builds come from GitHub, so you don't need Rust installed:
 The Windows `.exe` has the C runtime built in, so it starts on a PC with no
 Visual C++ Redistributable installed - the build checks that every time.
 
-## Features (v0.9.0)
+## Features (v0.9.1)
 
 - **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
   public IPv4 and IPv6 address and every password or secret (enable secret, username ...
@@ -282,6 +282,7 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.7.0** | Outline panel (View > Outline panel): the document's headings on the left, click one to jump to it; a link to another local `.md` file opens it here instead of in the browser; `[text][ref]` links work wherever `[ref]:` is defined, even across a code block; a cisco/junos/bash block indented under a list item keeps its colours, title bar and Copy button; both panes go back to the top when a file is opened; wrapped code lines stay inside the block in the editor |
 | **v0.8.0** | The preview scrolls along with the editor, and only draws the pieces on screen - about half the CPU when scrolling a 4,000-line file; images beside the document load on Windows; GitHub builds the Windows `.exe` and the Linux build for you |
 | **v0.9.0** | ` ```yaml ` and ` ```json ` blocks; the publish check reads BGP AS numbers and can swap them for RFC 5398's 64496-64511, and can add a note saying what was replaced and why; heading levels you can tell apart in both panes; View > Preview follows the editor |
+| **v0.9.1** | Fix: a toolbar button acts on what you selected again. Clicking Bold, a fence or **Table > From selection** took the keyboard from the editor and the selection went with it, so the action ran against an empty range - which is why turning pasted CSV rows into a table appeared to do nothing |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
