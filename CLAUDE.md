@@ -80,7 +80,9 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.9.1 (see README). v0.9.1 = fix: toolbar actions act on the
+- Released: v0.1 → v0.9.2 (see README). v0.9.2 = fix: the Linux build is made on
+  ubuntu-22.04, not ubuntu-latest - a Rust binary needs the glibc it was built on,
+  and latest moved to 2.43, past Ubuntu 24.04's 2.39. v0.9.1 = fix: toolbar actions act on the
   selection again (see the note about `last_selection` above). v0.9.0 = yaml/json blocks (src/data.rs),
   publish check reads BGP AS numbers (RFC 5398 64496-64511) and can add a note
   citing RFC 5737/3849/5398, heading sizes spread out in both panes (egui_commonmark

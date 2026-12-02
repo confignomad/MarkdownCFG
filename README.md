@@ -31,7 +31,7 @@ Ready-made builds come from GitHub, so you don't need Rust installed:
 The Windows `.exe` has the C runtime built in, so it starts on a PC with no
 Visual C++ Redistributable installed - the build checks that every time.
 
-## Features (v0.9.1)
+## Features (v0.9.2)
 
 - **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
   public IPv4 and IPv6 address and every password or secret (enable secret, username ...
@@ -283,6 +283,7 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.8.0** | The preview scrolls along with the editor, and only draws the pieces on screen - about half the CPU when scrolling a 4,000-line file; images beside the document load on Windows; GitHub builds the Windows `.exe` and the Linux build for you |
 | **v0.9.0** | ` ```yaml ` and ` ```json ` blocks; the publish check reads BGP AS numbers and can swap them for RFC 5398's 64496-64511, and can add a note saying what was replaced and why; heading levels you can tell apart in both panes; View > Preview follows the editor |
 | **v0.9.1** | Fix: a toolbar button acts on what you selected again. Clicking Bold, a fence or **Table > From selection** took the keyboard from the editor and the selection went with it, so the action ran against an empty range - which is why turning pasted CSV rows into a table appeared to do nothing |
+| **v0.9.2** | Fix: the Linux download runs on older machines again. It was built on GitHub's newest Ubuntu and wanted glibc 2.43, so it would not start on Ubuntu 24.04 or anything before it; it is now built on 22.04 (glibc 2.35). The Windows `.exe` was never affected |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
