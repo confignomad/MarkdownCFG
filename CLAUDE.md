@@ -75,7 +75,12 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.8.0 (see README). v0.8.0 = preview scrolls with the editor
+- Released: v0.1 → v0.9.0 (see README). v0.9.0 = yaml/json blocks (src/data.rs),
+  publish check reads BGP AS numbers (RFC 5398 64496-64511) and can add a note
+  citing RFC 5737/3849/5398, heading sizes spread out in both panes (egui_commonmark
+  squeezes them between the Body and Heading styles, so app::heading_sizes raises
+  Heading to 28), View > Preview follows the editor.
+  v0.8.0 = preview scrolls with the editor
   and only draws what's on screen, Windows image paths, GitHub builds the .exe
   (.github/workflows/build.yml - it also fails if the .exe needs vcruntime140).
   v0.7.0 = outline panel, links to local
@@ -101,4 +106,7 @@ keep it updated with each release.
   is not worth it. The rest is egui laying out every line; the fix would be to
   lay out only what's visible, which egui's TextEdit doesn't do. Monospace is
   ~15% cheaper than the proportional font (1.00s vs 1.17s).
-- Later: python blocks, HTML/PDF export, GitHub release downloads.
+- Next (v0.10): python blocks, HTML/PDF export.
+- No colour/highlight feature: Markdown has no syntax for it, and egui_commonmark
+  renders inline HTML as plain text (only block HTML gets render_html_fn), so
+  <mark> would show its tags in our own preview. Tried and dropped, v0.9.
