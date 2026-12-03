@@ -31,7 +31,7 @@ Ready-made builds come from GitHub, so you don't need Rust installed:
 The Windows `.exe` has the C runtime built in, so it starts on a PC with no
 Visual C++ Redistributable installed - the build checks that every time.
 
-## Features (v0.9.2)
+## Features (v1.0.0)
 
 - **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
   public IPv4 and IPv6 address and every password or secret (enable secret, username ...
@@ -315,19 +315,18 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.9.0** | ` ```yaml ` and ` ```json ` blocks; the publish check reads BGP AS numbers and can swap them for RFC 5398's 64496-64511, and can add a note saying what was replaced and why; heading levels you can tell apart in both panes; View > Preview follows the editor |
 | **v0.9.1** | Fix: a toolbar button acts on what you selected again. Clicking Bold, a fence or **Table > From selection** took the keyboard from the editor and the selection went with it, so the action ran against an empty range - which is why turning pasted CSV rows into a table appeared to do nothing |
 | **v0.9.2** | Fix: the Linux download runs on older machines again. It was built on GitHub's newest Ubuntu and wanted glibc 2.43, so it would not start on Ubuntu 24.04 or anything before it; it is now built on 22.04 (glibc 2.35). The Windows `.exe` was never affected |
+| **v1.0.0** | First stable release. Config files (`.cisco-ios`, `.cfg`, `.conf`, `.junos`, `.sh`, `.yml`, `.json`, `.txt`) open as configs, line for line, instead of being read as Markdown. Publish check: hostnames and domains (everywhere they appear), SNMP location/contact and secrets are replaced with placeholders; **Scrub everything** and a "Scrubbed for publishing" note. Text size: the same in the editor and preview, adjustable (View > Text size, status bar). Right-click menu: Cut, Copy, Paste, Select all, formatting. **Break** button and Shift+Enter for line breaks every reader shows. Fixes: stray `^M` (`\r`) at line ends, a BOM hiding the first heading |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
 ### Planned
 
-**Next (v0.10)**
+**Next (v1.1)**
 
-- **Publish check: replace secrets, not just list them.** Swap each password,
-  key, community string and hash for a placeholder such as `{{ secret }}`, the
-  way addresses and AS numbers are already swapped. They are listed today but
-  have to be edited out by hand.
 - ` ```python ` blocks
-- Export to HTML (and PDF)
+- ` ```jinja ` blocks (and `.j2` files opening as Jinja templates): `{{ variables }}`,
+  `{% for %}` / `{% if %}` tags and `{# comments #}` colored, with the Cisco config
+  around them colored as well
 
 **Not planned, but measured:** faster editing in a long file. Every keystroke
 lays the whole document out

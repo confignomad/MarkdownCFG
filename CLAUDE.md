@@ -99,7 +99,10 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
 The README's Roadmap section is the source of truth (Released table + Planned list);
 keep it updated with each release.
 
-- Released: v0.1 → v0.9.2 (see README). v0.9.2 = fix: the Linux build is made on
+- Released: v0.1 → v1.0.0 (see README). v1.0.0 = config files open as configs
+  (`DocKind`), publish check scrubs hostnames/domains/SNMP/secrets + note, matching and
+  adjustable text size, right-click menu, Break/Shift+Enter, ^M and BOM fixes.
+  v0.9.2 = fix: the Linux build is made on
   ubuntu-22.04, not ubuntu-latest - a Rust binary needs the glibc it was built on,
   and latest moved to 2.43, past Ubuntu 24.04's 2.39. v0.9.1 = fix: toolbar actions act on the
   selection again (see the note about `last_selection` above). v0.9.0 = yaml/json blocks (src/data.rs),
@@ -133,10 +136,8 @@ keep it updated with each release.
   is not worth it. The rest is egui laying out every line; the fix would be to
   lay out only what's visible, which egui's TextEdit doesn't do. Monospace is
   ~15% cheaper than the proportional font (1.00s vs 1.17s).
-- Next (v0.10):
-  - Publish check: replace secrets with a placeholder, as addresses and AS
-    numbers already are (they are listed but not replaceable today).
-  - python blocks, HTML/PDF export.
+- Next (v1.1): ```python blocks, and ```jinja blocks / .j2 files (Jinja tags colored on
+  top of the Cisco config around them). HTML/PDF export is dropped for now (Ron's call).
 - No colour/highlight feature: Markdown has no syntax for it, and egui_commonmark
   renders inline HTML as plain text (only block HTML gets render_html_fn), so
   <mark> would show its tags in our own preview. Tried and dropped, v0.9.
