@@ -4,15 +4,18 @@ First draft: Sunday, November 29, 2026
 
 A lightweight Markdown reader/editor for network engineers.
 Editor on the left, live preview on the right, with syntax highlighting
-for Cisco, Junos, Bash, YAML and JSON.
+for Cisco, Junos, Bash, YAML, JSON and pasted `show` output. Config files
+(`.cisco-ios`, `.cfg`, `.junos`, `.sh` ...) open as configs, line for line.
 
 **Before you share a document, run the publish check** (Tools menu, or
-Ctrl+Shift+P). It finds every public IP address, every BGP AS number and
-every password, key, community string and hash in the file, shows you each
-one with its line, and swaps the addresses and AS numbers for the ranges
-the RFCs set aside for documentation - so a real config becomes an example
-you can publish. Secret values are never displayed, and one button adds a
-note saying what was replaced and why.
+Ctrl+Shift+P). It finds every public IP address and BGP AS number, the
+device's hostname and domain (everywhere they appear), the SNMP location and
+contact, and every password, key, community string and hash, and shows you
+each one with its line. **Scrub everything** swaps them all in one go: the
+addresses, AS numbers, hostnames and domains for the values the RFCs set
+aside for documentation, the rest for `{{ placeholders }}` - so a real config
+becomes an example you can publish. Secret values are never displayed, and a
+"Scrubbed for publishing" note can say what was replaced and why.
 
 ![Markdown CFG: editor on the left, live preview on the right](assets/Screenshot.png)
 
@@ -273,23 +276,27 @@ The allow-list is in `deny.toml`.
 
 ```
 src/main.rs       starts the window
-src/app.rs        app state, menus, split layout
-src/editor.rs     left pane (toolbar + text editor)
+src/app.rs        app state, menus, layouts (Editor / Split / Preview), text size
+src/editor.rs     the editor pane: toolbar, text box, right-click menu (+ tests)
 src/format.rs     what each toolbar button does to the text (+ tests)
-src/about.rs      ⓘ About window (About / Libraries / Shortcuts / License tabs)
 src/md_style.rs   Markdown highlighting for the editor pane (+ tests)
-build.rs          captures Rust + library versions for About; embeds the .exe icon
-.cargo/config.toml  Windows: builds the C runtime into the .exe (standalone)
-assets/           app icon (icon.ico, PNGs, SVG masters)
-src/preview.rs    right pane; splits out cisco/junos/bash blocks (+ tests)
+src/preview.rs    the preview pane: terminal-style code blocks, config files (+ tests)
+src/outline.rs    the Outline panel: the document's headings (+ tests)
 src/highlight.rs  the cisco/junos highlighter (+ tests)
 src/bash.rs       the bash highlighter (+ tests)
 src/show.rs       the ```show (command output) highlighter (+ tests)
-src/publish.rs    Tools > Publish check: public IPs and secrets (+ tests)
-src/theme.rs      loads theme.toml colors (+ tests)
-src/file_ops.rs   open/save dialogs, line endings, recent files (+ tests)
+src/data.rs       the yaml / json highlighter (+ tests)
+src/publish.rs    Tools > Publish check: addresses, AS numbers, hostnames,
+                  domains, SNMP info, secrets; scrubbing and the note (+ tests)
+src/file_ops.rs   open/save, line endings, which files are configs, recent files (+ tests)
 src/find.rs       find and replace: search functions (+ tests) and the find bar
+src/theme.rs      theme.toml colors and the light theme's shades (+ tests)
 src/colors.rs     View > Colors... window (color picker)
+src/about.rs      ⓘ About window (About / Libraries / Shortcuts / License tabs)
+build.rs          captures Rust + library versions for About; embeds the .exe icon
+.cargo/config.toml  Windows: builds the C runtime into the .exe (standalone)
+.github/workflows/build.yml  builds the Windows and Linux downloads on GitHub
+assets/           app icon (icon.ico, PNGs, SVG masters) and the screenshot
 examples/welcome.md  shown at startup when no file is open
 ```
 
