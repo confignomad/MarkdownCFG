@@ -1,6 +1,8 @@
 //! The left-hand pane: formatting toolbar + plain-text editor.
 
+use crate::file_ops::DocKind;
 use crate::format::{self, Edit};
+use crate::highlight;
 use crate::md_style::{self, Style};
 use crate::theme::Theme;
 use eframe::egui::{self, text::CCursor, text::LayoutJob, text_selection::CCursorRange, Color32, FontId, TextFormat};
@@ -12,8 +14,14 @@ fn editor_id() -> egui::Id {
     egui::Id::unique("md_editor")
 }
 
+/// Is the keyboard in the editor right now? (Shift+Enter only means
+/// "line break" there; in the find box it means "previous match".)
+pub fn has_focus(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.has_focus(editor_id()))
+}
+
 /// What a toolbar button (or shortcut) asks for.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Action {
     Bold,
     Italic,
@@ -22,6 +30,8 @@ pub enum Action {
     InlineCode,
     Heading(usize), // 0 = normal text, 1-3 = heading level
     HorizontalRule,
+    LineBreak, // Break button: "\" at the end of the line(s)
+    BreakHere, // Shift+Enter: "\" and a new line at the cursor
     Fence(&'static str), // "cisco", "junos" or "" (plain)
     Bullets,
     Numbers,
@@ -96,6 +106,16 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
 
         if ui.button("—").on_hover_text("Horizontal line").clicked() {
             action = Some(Action::HorizontalRule);
+        }
+        if ui
+            .button("Break")
+            .on_hover_text(
+                "Line break: ends the line with \\ so the next line starts on a new line in every \
+                 Markdown reader (lines otherwise flow together). Click again to remove. Shift+Enter",
+            )
+            .clicked()
+        {
+            action = Some(Action::LineBreak);
         }
         // The three kinds of list share one menu. Each toggles: pick the
         // same one again to remove it, or another to switch the list over.
@@ -186,6 +206,8 @@ struct LookKey {
     mono: bool,
     dark: bool,
     marks: Marks,
+    kind: DocKind,
+    text_size: f32,
 }
 
 /// Colors and fonts for the editor's Markdown highlighting.
@@ -202,6 +224,9 @@ pub struct EditorLook {
     /// result and re-use it until the text, the colors or the width change.
     galley: Option<std::sync::Arc<egui::Galley>>,
     galley_width: Option<f32>,
+    /// The selection at the moment of a right-click, held until the button
+    /// is let go (see `show`).
+    right_click_kept: Option<CCursorRange>,
 }
 
 impl EditorLook {
@@ -219,17 +244,11 @@ impl EditorLook {
     /// changes none of them, so it must not rebuild - or even copy - any
     /// of it: on a long file, copying the job means copying the whole
     /// document and every color change in it, every frame.
-    fn galley(
-        &mut self,
-        ui: &egui::Ui,
-        text: &str,
-        mono: bool,
-        theme: &Theme,
-        marks: &Marks,
-        wrap_width: f32,
-    ) -> std::sync::Arc<egui::Galley> {
+    fn galley(&mut self, ui: &egui::Ui, text: &str, how: Looks, wrap_width: f32) -> std::sync::Arc<egui::Galley> {
+        let Looks { mono, theme, marks, kind, text_size } = how;
         let fresh = matches!(&self.cache_key,
-            Some(k) if k.text == text && k.mono == mono && k.dark == theme.dark && k.marks == *marks);
+            Some(k) if k.text == text && k.mono == mono && k.dark == theme.dark && k.marks == *marks
+                && k.kind == kind && k.text_size == text_size);
 
         // Same text, same colors, same width as last frame: hand back the
         // very same galley. This is the scrolling case, and it costs one
@@ -242,12 +261,17 @@ impl EditorLook {
         }
 
         if !fresh {
-            self.job = build_job(text, mono, theme, marks);
-            self.blocks = md_style::code_blocks(text)
-                .into_iter()
-                .map(|r| format::byte_to_char(text, r.start)..format::byte_to_char(text, r.end))
-                .collect();
-            self.cache_key = Some(LookKey { text: text.to_string(), mono, dark: theme.dark, marks: marks.clone() });
+            self.job = build_job(text, how);
+            // Dark bands go behind the code blocks of a Markdown document. A
+            // config file has none: the whole editor is the terminal.
+            self.blocks = match kind {
+                DocKind::Markdown => md_style::code_blocks(text)
+                    .into_iter()
+                    .map(|r| format::byte_to_char(text, r.start)..format::byte_to_char(text, r.end))
+                    .collect(),
+                DocKind::Code(_) => Vec::new(),
+            };
+            self.cache_key = Some(LookKey { text: text.to_string(), mono, dark: theme.dark, marks: marks.clone(), kind, text_size });
             self.galley = None; // belongs to the old text
         }
 
@@ -265,6 +289,18 @@ impl EditorLook {
         self.galley_width = Some(wrap_width);
         galley
     }
+}
+
+/// Everything besides the text that decides how it's colored and laid out
+/// (bundled so the layout function doesn't take a long list of arguments).
+#[derive(Clone, Copy)]
+struct Looks<'a> {
+    mono: bool,
+    theme: &'a Theme,
+    marks: &'a Marks,
+    kind: DocKind,
+    /// View > Text size, in points.
+    text_size: f32,
 }
 
 /// How far code lines are pushed in, in the editor: about one tab
@@ -350,6 +386,12 @@ fn code_bands(galley: &egui::Galley, origin: egui::Pos2, blocks: &[Range<usize>]
 
 /// The editor's own colors for Markdown (not the config-block colors,
 /// which come from theme.toml). One set for dark, one for light.
+/// The color of ordinary text in the editor; the preview uses it too, so
+/// the two panes look the same (egui's default body gray is dimmer).
+pub fn text_color(dark: bool) -> Color32 {
+    md_color(Style::Normal, dark)
+}
+
 fn md_color(style: Style, dark: bool) -> Color32 {
     let gray = Color32::from_gray;
     let rgb = Color32::from_rgb;
@@ -396,13 +438,20 @@ fn editor_background(dark: bool) -> Color32 {
     if dark { Color32::from_gray(32) } else { crate::theme::LIGHT_EDITOR }
 }
 
-/// Font sizes. Prose uses a normal reading font unless `mono` is on;
-/// code always uses monospace so configs stay lined up.
-const TEXT_SIZE: f32 = 15.0;
-const CODE_SIZE: f32 = 14.0;
-const LINE_SPACING: f32 = 1.4; // line height = font size x this
+/// Text size (View > Text size) when nothing else is set, in points. The
+/// editor and the preview both use it, so they match: prose at this size,
+/// code one point smaller, headings scaled up from it.
+pub const DEFAULT_TEXT_SIZE: f32 = 15.0;
+/// The smallest and largest text size you can pick.
+pub const TEXT_SIZES: std::ops::RangeInclusive<f32> = 10.0..=28.0;
+/// Code is one point smaller than prose: monospace looks bigger at the same size.
+pub fn code_size(text_size: f32) -> f32 {
+    text_size - 1.0
+}
+pub const LINE_SPACING: f32 = 1.4; // line height = font size x this (the preview's code blocks use it too)
 
-fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob {
+fn build_job(text: &str, how: Looks) -> LayoutJob {
+    let Looks { mono, theme, marks, kind, text_size } = how;
     let mut job = LayoutJob::default();
     let (mark_bg, current_bg) = mark_colors(theme.dark);
     // `inline code` background: a shade darker than the editor.
@@ -411,7 +460,13 @@ fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob 
     let (band_mark_bg, band_current_bg) = mark_colors(true);
     let mut m = 0; // index of the next search match that could apply
 
-    for (range, style) in md_style::style(text) {
+    // A Markdown document is styled as Markdown; a config file is colored
+    // as its language from top to bottom.
+    let pieces = match kind {
+        DocKind::Markdown => md_style::style(text),
+        DocKind::Code(lang) => code_pieces(text, lang),
+    };
+    for (range, style) in pieces {
         // Part of a fenced code block (drawn on a dark band, one tab in)?
         let in_block = matches!(style, Style::Fence | Style::CodeBlock | Style::Config(_));
         let code = in_block || style == Style::InlineCode;
@@ -420,14 +475,14 @@ fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob 
             // Six levels, each smaller than the last. Without the last
             // three, #### ##### and ###### all came out at body size and
             // looked the same as each other.
-            Style::Heading(1) => TEXT_SIZE * 1.6,
-            Style::Heading(2) => TEXT_SIZE * 1.4,
-            Style::Heading(3) => TEXT_SIZE * 1.25,
-            Style::Heading(4) => TEXT_SIZE * 1.15,
-            Style::Heading(5) => TEXT_SIZE * 1.07,
-            Style::Heading(6) => TEXT_SIZE,
-            _ if code => CODE_SIZE,
-            _ => TEXT_SIZE,
+            Style::Heading(1) => text_size * 1.6,
+            Style::Heading(2) => text_size * 1.4,
+            Style::Heading(3) => text_size * 1.25,
+            Style::Heading(4) => text_size * 1.15,
+            Style::Heading(5) => text_size * 1.07,
+            Style::Heading(6) => text_size,
+            _ if code => code_size(text_size),
+            _ => text_size,
         };
         let font = if code || mono { FontId::monospace(size) } else { FontId::proportional(size) };
         let color = match style {
@@ -475,6 +530,25 @@ fn build_job(text: &str, mono: bool, theme: &Theme, marks: &Marks) -> LayoutJob 
     job
 }
 
+/// A whole config file as styled pieces: colored as `lang`, or plain code
+/// text for a .txt / .log file (None).
+fn code_pieces(text: &str, lang: Option<highlight::Lang>) -> Vec<(Range<usize>, Style)> {
+    let Some(lang) = lang else {
+        return vec![(0..text.len(), Style::CodeBlock)];
+    };
+    // The highlighter hands back (text, kind) pieces that, put together,
+    // are exactly the original text: turn them back into byte ranges.
+    let mut at = 0;
+    highlight::highlight(text, lang)
+        .into_iter()
+        .map(|(piece, kind)| {
+            let range = at..at + piece.len();
+            at += piece.len();
+            (range, Style::Config(kind))
+        })
+        .collect()
+}
+
 /// What the editor needs to know each frame, besides the text itself.
 pub struct EditorView<'a> {
     pub theme: &'a Theme,
@@ -494,6 +568,10 @@ pub struct EditorView<'a> {
     /// show an empty editor: the view would still be a page down, past
     /// the end of the new text.
     pub scroll_top: bool,
+    /// Markdown, or a config file shown as it is (see `file_ops::doc_kind`).
+    pub kind: DocKind,
+    /// View > Text size, in points (the preview uses the same).
+    pub text_size: f32,
 }
 
 /// What the editor did this frame.
@@ -508,15 +586,38 @@ pub struct Shown {
     /// the selection goes with it, so app.rs keeps the last one and
     /// hands it back when a button asks what to work on.
     pub selection: Option<CCursorRange>,
+    /// What was picked in the right-click menu this frame, if anything.
+    pub menu: Option<MenuItem>,
 }
 
 /// Draw the editor.
 pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: EditorView) -> Shown {
-    let EditorView { theme, mono, refocus, marks, scroll_to, scroll_top } = view;
+    let EditorView { theme, mono, refocus, marks, scroll_to, scroll_top, kind, text_size } = view;
 
     let mut changed = false;
     let mut top = 0;
     let mut selection = None;
+    let mut menu = None; // what was picked in the right-click menu
+    // egui's text box moves the cursor on a press of ANY mouse button, so
+    // a right-click would throw away the selection before the menu opens.
+    // Remember it now, and put it back after the text box has run.
+    // It doesn't stop at the press: while the button is held it treats it as
+    // a drag and pulls the selection in again, frame after frame. So the
+    // saved selection is put back on every frame until the button comes up.
+    let (pressed, held, released) =
+        ui.input(|i| (i.pointer.secondary_pressed(), i.pointer.secondary_down(), i.pointer.secondary_released()));
+    if pressed {
+        look.right_click_kept = egui::TextEdit::load_state(ui.ctx(), editor_id())
+            .and_then(|s| s.cursor.char_range())
+            .filter(|range| !range.is_empty());
+    }
+    let kept = if pressed || held || released { look.right_click_kept } else { None };
+    // The menu works from that same saved selection for as long as it's open:
+    // pressing on a menu item takes the keyboard from the text box, and the
+    // text box drops its selection when that happens - so a "live" check
+    // would grey out Cut and Copy before the click was even finished.
+    let menu_selection = look.right_click_kept;
+    let mut menu_open = false;
     let mut area = egui::ScrollArea::vertical().id_salt("editor");
     if scroll_top {
         area = area.vertical_scroll_offset(0.0);
@@ -537,7 +638,7 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
             let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
                 // Not just layout_job: code lines that wrap need their
                 // continuation rows indented onto the band as well.
-                look.galley(ui, buf.as_str(), mono, theme, marks, wrap_width)
+                look.galley(ui, buf.as_str(), Looks { mono, theme, marks, kind, text_size }, wrap_width)
             };
 
             // .show() instead of ui.add() also hands back the laid-out text
@@ -561,6 +662,42 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
             if response.has_focus() {
                 selection = output.state.cursor.char_range();
             }
+            // A right-click: put back the selection the click moved.
+            if let Some(range) = kept {
+                let mut state = output.state.clone();
+                state.cursor.set_char_range(Some(range));
+                state.store(ui.ctx(), editor_id());
+                selection = Some(range);
+            }
+
+            // The right-click menu, working from the selection saved when it
+            // was opened (see `menu_selection` above).
+            let has_selection = menu_selection.is_some();
+            response.context_menu(|ui| {
+                menu = context_menu(ui, has_selection, kind);
+                // Cut, Copy and Paste go the same way as Ctrl+X / C / V: the
+                // window sends the text box a cut, copy or paste, with the
+                // keyboard put back in the editor so the text box takes it.
+                let request = match menu {
+                    Some(MenuItem::Cut) => Some(egui::ViewportCommand::RequestCut),
+                    Some(MenuItem::Copy) => Some(egui::ViewportCommand::RequestCopy),
+                    Some(MenuItem::Paste) => Some(egui::ViewportCommand::RequestPaste),
+                    _ => None,
+                };
+                if let Some(request) = request {
+                    // Put the saved selection back first: the click on the
+                    // menu item cleared it.
+                    if let Some(range) = menu_selection
+                        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id())
+                    {
+                        state.cursor.set_char_range(Some(range));
+                        state.store(ui.ctx(), editor_id());
+                    }
+                    response.request_focus();
+                    ui.ctx().send_viewport_cmd(request);
+                }
+            });
+            menu_open = response.context_menu_opened();
             // Which line is at the top of the visible area? `clip_rect` is
             // what's on screen, `galley_pos` where the text starts, so the
             // difference is how far into the text we've scrolled.
@@ -569,7 +706,13 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
             // Now fill in the background: the editor color (soft dark gray or
             // off-white), then a dark band behind each code block.
             let corner = ui.visuals().widgets.inactive.corner_radius;
-            let mut shapes = vec![egui::Shape::rect_filled(response.rect, corner, editor_background(theme.dark))];
+            // A config file: the whole editor is the terminal (its colors are
+            // made for the dark code background, in both themes).
+            let background = match kind {
+                DocKind::Markdown => editor_background(theme.dark),
+                DocKind::Code(_) => theme.background(),
+            };
+            let mut shapes = vec![egui::Shape::rect_filled(response.rect, corner, background)];
             shapes.extend(code_bands(&output.galley, output.galley_pos, &look.blocks, response.rect.right() - 6.0, theme));
             ui.painter().set(background_slot, egui::Shape::Vec(shapes));
 
@@ -587,7 +730,53 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
                 }
             }
         });
-    Shown { changed, top, selection }
+    // The right-click is over once the button is up and the menu has closed.
+    if !pressed && !held && !menu_open {
+        look.right_click_kept = None;
+    }
+    Shown { changed, top, selection, menu }
+}
+
+/// What can be picked in the editor's right-click menu.
+#[derive(Clone, PartialEq)]
+pub enum MenuItem {
+    /// Cut, Copy and Paste are handled here in the editor (they go to the
+    /// text box, like the shortcuts); the app does nothing with them.
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    /// A toolbar action: Bold, Italic, Link ...
+    Format(Action),
+}
+
+/// Draw the right-click menu; returns what was picked.
+/// Formatting is only offered for Markdown - a config file has no use for **bold**.
+fn context_menu(ui: &mut egui::Ui, has_selection: bool, kind: DocKind) -> Option<MenuItem> {
+    let mut picked = None;
+    let mut item = |ui: &mut egui::Ui, enabled: bool, label: &str, keys: &str, what: MenuItem| {
+        if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys)).clicked() {
+            picked = Some(what);
+            ui.close();
+        }
+    };
+    item(ui, has_selection, "Cut", "Ctrl+X", MenuItem::Cut);
+    item(ui, has_selection, "Copy", "Ctrl+C", MenuItem::Copy);
+    item(ui, true, "Paste", "Ctrl+V", MenuItem::Paste);
+    item(ui, true, "Select all", "Ctrl+A", MenuItem::SelectAll);
+    if kind == DocKind::Markdown {
+        ui.separator();
+        item(ui, true, "Bold", "Ctrl+B", MenuItem::Format(Action::Bold));
+        item(ui, true, "Italic", "Ctrl+I", MenuItem::Format(Action::Italic));
+        item(ui, true, "Strikethrough", "Ctrl+Shift+X", MenuItem::Format(Action::Strike));
+        item(ui, true, "Inline code", "", MenuItem::Format(Action::InlineCode));
+        ui.separator();
+        item(ui, true, "Link", "", MenuItem::Format(Action::Link));
+        item(ui, true, "Line break", "Shift+Enter", MenuItem::Format(Action::LineBreak));
+        ui.separator();
+        item(ui, true, "Clear formatting", "Ctrl+Space", MenuItem::Format(Action::ClearFormat));
+    }
+    picked
 }
 
 /// The byte of `text` shown at the top of the editor.
@@ -646,6 +835,8 @@ pub fn apply(
         Action::InlineCode => format::wrap(text, sel, "`", "`", "code"),
         Action::Heading(level) => format::heading(text, sel, level),
         Action::HorizontalRule => format::horizontal_rule(text, sel),
+        Action::LineBreak => format::line_breaks(text, sel),
+        Action::BreakHere => format::break_here(text, sel),
         Action::Fence(tag) => format::fence(text, sel, tag),
         Action::Bullets => format::bullets(text, sel),
         Action::Numbers => format::numbers(text, sel),
@@ -740,5 +931,147 @@ mod tests {
         let mut text = "one\n".to_string();
         apply(&ctx, &mut text, Action::Bold, None);
         assert!(text.starts_with("one\n**"), "{text}");
+    }
+
+    // ----- the right-click menu, driven through real egui frames ---------
+
+    /// Runs the editor in a headless egui, one frame per call, the way the
+    /// window would: mouse and keyboard events in, the clipboard and window
+    /// requests out.
+    struct Harness {
+        ctx: egui::Context,
+        text: String,
+        look: EditorLook,
+        theme: Theme,
+        marks: Marks,
+    }
+
+    impl Harness {
+        fn new(text: &str) -> Harness {
+            Harness {
+                ctx: egui::Context::default(),
+                text: text.to_string(),
+                look: EditorLook::default(),
+                theme: Theme::default(),
+                marks: Marks::default(),
+            }
+        }
+
+        /// One frame. Returns what the editor reported, the text put on the
+        /// clipboard, and the requests sent to the window.
+        fn frame(&mut self, events: Vec<egui::Event>) -> (Shown, Vec<String>, Vec<egui::ViewportCommand>) {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut shown = None;
+            let (text, look, theme, marks) = (&mut self.text, &mut self.look, &self.theme, &self.marks);
+            let out = self.ctx.run_ui(raw, |ui| {
+                let view = EditorView {
+                    theme,
+                    mono: false,
+                    refocus: None,
+                    marks,
+                    scroll_to: None,
+                    scroll_top: false,
+                    kind: DocKind::Markdown,
+                    text_size: DEFAULT_TEXT_SIZE,
+                };
+                shown = Some(show(ui, text, look, view));
+            });
+            let mut out = out;
+            out.textures_delta.clear(); // no screen to upload fonts to
+            let copied = out
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect();
+            let requests = out.viewport_output.values().flat_map(|v| v.commands.clone()).collect();
+            (shown.expect("the editor ran"), copied, requests)
+        }
+
+        fn click(&mut self, button: egui::PointerButton, at: egui::Pos2) -> (Shown, Vec<String>, Vec<egui::ViewportCommand>) {
+            let press = |pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: Default::default() };
+            self.frame(vec![egui::Event::PointerMoved(at), press(true)]);
+            self.frame(vec![press(false)])
+        }
+
+        fn selection(&self) -> Option<Range<usize>> {
+            let range = egui::TextEdit::load_state(&self.ctx, editor_id())?.cursor.char_range()?;
+            let [a, b] = range.sorted_cursors();
+            Some(a.index.0..b.index.0)
+        }
+    }
+
+    /// Select "hello", right-click on it, and click `want` in the menu.
+    /// Returns the harness right after the click, or None if no point below
+    /// the right-click turned out to be that menu item. (egui places the
+    /// menu at the pointer; trying points below it finds the item without
+    /// hard-coding the menu's layout.)
+    fn right_click_and_pick(want: MenuItem) -> Option<(Harness, Vec<egui::ViewportCommand>)> {
+        use egui::PointerButton::{Primary, Secondary};
+        let on_text = egui::pos2(40.0, 30.0);
+        for dy in (4..200).step_by(4) {
+            let mut h = Harness::new("hello world\nsecond line\n");
+            h.frame(vec![]); // first layout
+            h.click(Primary, on_text); // keyboard into the editor
+            select(&h.ctx, &h.text, 0..5); // "hello"
+            h.frame(vec![]);
+            h.click(Secondary, on_text); // right-click on the text
+            h.frame(vec![]); // the menu opens
+
+            let at = on_text + egui::vec2(30.0, dy as f32);
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: Primary, pressed, modifiers: Default::default() };
+            h.frame(vec![egui::Event::PointerMoved(at)]); // hover, like a real mouse
+            h.frame(vec![press(true)]);
+            let (shown, _, requests) = h.frame(vec![press(false)]);
+            if shown.menu.as_ref() == Some(&want) {
+                return Some((h, requests));
+            }
+        }
+        None
+    }
+
+    /// The bug this guards against: pressing on a menu item takes the
+    /// keyboard from the text box, which drops its selection - so Cut and
+    /// Copy greyed themselves out mid-click and never fired. Paste (which
+    /// doesn't need a selection) still worked.
+    #[test]
+    fn right_click_keeps_the_selection() {
+        use egui::PointerButton::{Primary, Secondary};
+        let mut h = Harness::new("hello world\nsecond line\n");
+        h.frame(vec![]);
+        let on_text = egui::pos2(40.0, 30.0);
+        h.click(Primary, on_text);
+        select(&h.ctx, &h.text, 0..5);
+        h.frame(vec![]);
+        h.click(Secondary, on_text); // would move the cursor to the click
+        h.frame(vec![]);
+        assert_eq!(h.selection(), Some(0..5));
+    }
+
+    #[test]
+    fn right_click_copy_copies_the_selection() {
+        let (mut h, requests) = right_click_and_pick(MenuItem::Copy).expect("Copy is in the menu and enabled");
+        assert!(requests.contains(&egui::ViewportCommand::RequestCopy), "{requests:?}");
+        assert_eq!(h.selection(), Some(0..5), "the selection is back for the copy");
+        // The window answers RequestCopy with a Copy event, as for Ctrl+C.
+        let (_, copied, _) = h.frame(vec![egui::Event::Copy]);
+        assert_eq!(copied, vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn right_click_cut_cuts_the_selection() {
+        let (mut h, requests) = right_click_and_pick(MenuItem::Cut).expect("Cut is in the menu and enabled");
+        assert!(requests.contains(&egui::ViewportCommand::RequestCut), "{requests:?}");
+        let (shown, copied, _) = h.frame(vec![egui::Event::Cut]);
+        assert_eq!(copied, vec!["hello".to_string()]);
+        assert!(shown.changed);
+        assert_eq!(h.text, " world\nsecond line\n");
     }
 }

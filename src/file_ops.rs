@@ -80,12 +80,77 @@ pub fn write(path: &Path, text: &str, crlf: bool) -> Result<(), String> {
     std::fs::write(path, out).map_err(|e| format!("Couldn't save {}: {e}", name(path)))
 }
 
-/// "\r\n" -> "\n". Returns the new text and whether any "\r\n" was found.
+/// Every line ending -> "\n". Returns the new text and whether the text used
+/// Windows "\r\n" endings (so Save can put them back).
 fn to_lf(text: String) -> (String, bool) {
-    if text.contains("\r\n") {
-        (text.replace("\r\n", "\n"), true)
-    } else {
-        (text, false) // nothing to change: no copy needed
+    // Notepad and PowerShell can start a UTF-8 file with an invisible
+    // "byte order mark" (BOM). Left in, it sits in front of the first line,
+    // so a `# Title` there isn't seen as a heading by the editor or the
+    // preview. Markdown doesn't need it, so it's dropped (and not written
+    // back on save: UTF-8 without a BOM is what every Markdown reader expects).
+    let text = match text.strip_prefix('\u{FEFF}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    };
+    let crlf = text.contains("\r\n");
+    (normalize_newlines(text), crlf)
+}
+
+/// Make sure the text has no "\r" (carriage return, shown as ^M) left in it:
+///   "\r\n"   (Windows)                -> "\n"
+///   "\r\r\n" (a Windows ending doubled up by some tools) -> "\n"
+///   "\r"     on its own (old Mac files, some pastes)    -> "\n"
+///
+/// A "\r" left in the editor shows as an invisible character at the end of
+/// the line: it looks like a space or an extra line, and deleting around it
+/// behaves strangely. Everything in the app expects plain "\n".
+pub fn normalize_newlines(text: String) -> String {
+    if !text.contains('\r') {
+        return text; // the usual case: nothing to do, no copy
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\r' {
+            out.push(c);
+            continue;
+        }
+        // A run of \r: if a \n follows, the \n ends the line; otherwise the
+        // \r itself was the line ending.
+        while chars.peek() == Some(&'\r') {
+            chars.next();
+        }
+        if chars.peek() != Some(&'\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// What kind of document is open, judged by the file's extension.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DocKind {
+    /// A Markdown document (.md, and anything we don't recognize).
+    Markdown,
+    /// A config or script file shown as one terminal block, colored as this
+    /// language - or plain text (None) for .txt / .log. Markdown rules
+    /// (lines joining into paragraphs, "---" making headings) don't apply.
+    Code(Option<crate::highlight::Lang>),
+}
+
+/// The kind of document for a file: Cisco configs and scripts are shown as
+/// they are, not read as Markdown.
+pub fn doc_kind(path: &Path) -> DocKind {
+    use crate::highlight::Lang;
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "cisco-ios" | "ios" | "cisco" | "cfg" | "conf" => DocKind::Code(Some(Lang::Cisco)),
+        "junos" => DocKind::Code(Some(Lang::Junos)),
+        "sh" | "bash" => DocKind::Code(Some(Lang::Bash)),
+        "yml" | "yaml" => DocKind::Code(Some(Lang::Yaml)),
+        "json" => DocKind::Code(Some(Lang::Json)),
+        "txt" | "log" => DocKind::Code(None),
+        _ => DocKind::Markdown, // .md, .markdown, no extension, anything else
     }
 }
 
@@ -317,6 +382,40 @@ mod tests {
     fn line_endings() {
         assert_eq!(to_lf("a\r\nb\r\n".into()), ("a\nb\n".to_string(), true));
         assert_eq!(to_lf("a\nb\n".into()), ("a\nb\n".to_string(), false));
+    }
+
+    #[test]
+    fn kinds_of_document() {
+        use crate::highlight::Lang;
+        let kind = |name: &str| doc_kind(Path::new(name));
+        assert_eq!(kind("CORE-SW1.cisco-ios"), DocKind::Code(Some(Lang::Cisco)));
+        assert_eq!(kind("edge.CFG"), DocKind::Code(Some(Lang::Cisco))); // any case
+        assert_eq!(kind("r2.junos"), DocKind::Code(Some(Lang::Junos)));
+        assert_eq!(kind("backup.sh"), DocKind::Code(Some(Lang::Bash)));
+        assert_eq!(kind("hosts.yml"), DocKind::Code(Some(Lang::Yaml)));
+        assert_eq!(kind("api.json"), DocKind::Code(Some(Lang::Json)));
+        assert_eq!(kind("show-run.txt"), DocKind::Code(None));
+        assert_eq!(kind("notes.md"), DocKind::Markdown);
+        assert_eq!(kind("README"), DocKind::Markdown);
+    }
+
+    #[test]
+    fn byte_order_mark_is_dropped() {
+        // A file saved by Notepad/PowerShell as "UTF-8 with BOM".
+        let (text, crlf) = to_lf("\u{FEFF}# Title\r\n\r\ntext\r\n".into());
+        assert_eq!(text, "# Title\n\ntext\n"); // first line is a heading again
+        assert!(crlf);
+    }
+
+    #[test]
+    fn no_carriage_return_survives() {
+        let n = |s: &str| normalize_newlines(s.to_string());
+        assert_eq!(n("## Cisco\r\n\r\ntext"), "## Cisco\n\ntext"); // Windows
+        assert_eq!(n("a\r\r\nb"), "a\nb"); // doubled-up Windows ending
+        assert_eq!(n("a\rb\r"), "a\nb\n"); // old Mac / lone \r
+        assert_eq!(n("plain\ntext"), "plain\ntext"); // untouched
+        // A doubled ending still counts as a Windows file for saving.
+        assert_eq!(to_lf("a\r\r\nb\r\n".into()), ("a\nb\n".to_string(), true));
     }
 
     #[test]

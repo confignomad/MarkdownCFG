@@ -43,8 +43,20 @@ Visual C++ Redistributable installed - the build checks that every time.
   the same stand-in each time so a diagram still reads. Convert one or all; Ctrl+Z undoes
   it. Private, CGNAT, loopback, link-local, multicast and documentation addresses, masks
   and wildcards are skipped, as are private (RFC 6996) and documentation AS numbers.
-  **Add "checked" note** puts a Note box under the title saying what was replaced and
-  which RFC each range comes from.
+  It also finds the **hostname** (`hostname`, Junos `host-name`) and **domain name**
+  (`ip domain name`, `domain-name`) a config sets, and every other place they appear -
+  prompts like `CORE-SW1#`, descriptions, comments - and replaces them with `EXAMPLE-SW01`,
+  `EXAMPLE-SW02`... and `example.net` / `example.org` (RFC 2606). Secrets are replaced with
+  a `{{ secret }}` placeholder, and `snmp-server location` / `contact` (Junos `snmp
+  location` / `contact`) - usually a street address or a person - with
+  `{{ snmp_location }}` / `{{ snmp_contact }}`. Factory names (Switch, Router), `EXAMPLE-...` and
+  `{{ placeholders }}` are left alone.
+  **Scrub everything** replaces all of it in one go (one Ctrl+Z puts it back). With
+  **Add a note saying what was scrubbed** ticked (the default), a note goes at the top:
+  a Note box in Markdown, `!` or `#` comment lines in a config file, listing what was
+  replaced and the RFC behind each example value. Once the note is in, its button and
+  checkbox grey out. A config file (`.cisco-ios`, `.cfg`...)
+  is checked as config from top to bottom.
 - **Outline panel** (View > Outline panel, remembered): every heading in the document
   down the left, indented by level. Click one to jump to it - the editor scrolls there
   and puts the cursor on it. A `#` inside a ` ```bash ` block is a shell comment, not a
@@ -65,7 +77,8 @@ Visual C++ Redistributable installed - the build checks that every time.
   View > Monospace editor font switches all text to monospace (remembered).
 - **Formatting toolbar:** **B**old, *I*talic, ~~S~~trikethrough, `<>` inline code,
   **Aa** heading sizes, **```** code fence (bash / cisco / junos / plain), **—** horizontal
-  line, **List** (bullets, numbered with nested lists counting separately, or checkboxes:
+  line, **Break** (ends the line with `\` so the next line starts on a new line; also
+  Shift+Enter), **List** (bullets, numbered with nested lists counting separately, or checkboxes:
   type an `x` in the brackets to tick one), **Table** (a port table or IP plan template,
   or turn rows pasted from Excel or a CSV file into a table), **Quote** (a `>` quote, or a
   Note / Tip / Important / Warning / Caution box), **Link**,
@@ -74,9 +87,18 @@ Visual C++ Redistributable installed - the build checks that every time.
   the word at the cursor).
   Select text first to format it, or click with nothing selected to insert a placeholder.
   Bold, Italic, Strikethrough, Quote and the lists toggle: pick again to remove them.
+  Line breaks: like every Markdown reader (GitHub, VS Code...), lines with a single Enter
+  between them flow together into one paragraph, and a blank line starts a new one. To
+  keep a line break inside a paragraph, use **Break** or Shift+Enter (adds `\` at the
+  line end); the file stays standard Markdown, so other readers show the same.
   Tip: `<word>` vanishes from the preview (Markdown reads it as an HTML tag); write
   `\<word\>` or put it in `code` to show the angle brackets.
   Ctrl+Z undoes a toolbar change, Ctrl+Y redoes it.
+- **Config files open as configs:** a `.cisco-ios`, `.ios`, `.cisco`, `.cfg` or `.conf` file
+  is shown line for line as a cisco block in both panes (`.junos` as junos, `.sh` / `.bash`
+  as bash, `.yml` / `.yaml` / `.json` as yaml / json, `.txt` / `.log` as plain text), instead
+  of being read as Markdown - where its lines would run together, and a row of dashes would
+  turn the text above it into a heading. `.md` and anything else open as Markdown.
 - **Terminal-style code blocks:** fenced blocks are drawn one tab in, on a near-black
   background with a title bar (the language and a Copy button), in both the editor and the
   preview, and in both the dark and light theme. Only the display is indented: the file
@@ -84,6 +106,10 @@ Visual C++ Redistributable installed - the build checks that every time.
   Coloured: ` ```cisco `, ` ```junos `, ` ```bash ` (`sh` / `shell`), ` ```show ` for
   command output, and ` ```yaml ` (`yml`) and ` ```json ` for inventories, playbooks and
   API responses. Any other language still gets the block, in plain text.
+- **Right-click menu** in the editor: Cut, Copy, Paste, Select all, and for Markdown
+  Bold, Italic, Strikethrough, Inline code, Link, Line break and Clear formatting, acting
+  on the selection. Right-clicking keeps your selection (the text box alone would move
+  the cursor to the click). Cut can be undone with Ctrl+Z.
 - **Find and replace** (Ctrl+F / Ctrl+H, or the Edit menu): a bar above the editor with
   "3 of 12" counting, every match highlighted, Match case, Replace and Replace all
   (Ctrl+Z undoes a Replace all). Text selected when you press Ctrl+F is searched for.
@@ -93,6 +119,10 @@ Visual C++ Redistributable installed - the build checks that every time.
   with a live preview. Save writes them to `theme.toml`, Cancel puts the old ones back.
 - **Open Recent** (File menu): the last 10 files, newest first. Hover an entry for its
   full path; files that no longer exist are dropped from the list.
+- **Text size** (View > Text size, or **[-] Text 15 [+]** in the status bar, remembered):
+  the size of the document text, the same in the editor and the preview - prose, code (one
+  point smaller) and headings all follow it, with the same color and line spacing in both
+  panes. Menus and buttons keep their size.
 - **Zoom** the whole window: Ctrl + (or Ctrl =), Ctrl -, Ctrl 0 to reset, or the View menu.
   Remembered between runs, along with the window size.
 - **Tables, task lists and strikethrough** in the preview
@@ -123,6 +153,7 @@ Visual C++ Redistributable installed - the build checks that every time.
 | Ctrl+B / Ctrl+I | Bold / Italic |
 | Ctrl+Shift+X | Strikethrough |
 | Ctrl+Space | Clear formatting |
+| Shift+Enter | Line break that every Markdown reader shows (`\` + new line) |
 | Ctrl+Z / Ctrl+Y | Undo / Redo |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Editor only / Split / Preview only |
 | Ctrl+Shift+P | Publish check |

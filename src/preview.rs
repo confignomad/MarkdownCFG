@@ -274,11 +274,39 @@ pub struct PreviewView<'a> {
     /// been scrolled and the preview is following it. None leaves the
     /// preview where the reader put it.
     pub follow: Option<usize>,
+    /// View > Text size, in points: the same as the editor's.
+    pub text_size: f32,
+}
+
+/// Make the preview's text the same size and color as the editor's.
+///
+/// The Markdown library sizes everything from egui's text styles (Body for
+/// text, Monospace for code, Heading for # titles) and colors plain text
+/// with egui's default text color. Changing them on this `ui` only affects
+/// the preview, not the menus or dialogs.
+fn use_text_size(ui: &mut egui::Ui, text_size: f32, dark: bool) {
+    use egui::TextStyle;
+    ui.visuals_mut().widgets.noninteractive.fg_stroke.color = crate::editor::text_color(dark);
+    let code = crate::editor::code_size(text_size);
+    let styles = &mut ui.style_mut().text_styles;
+    for (style, size) in [
+        (TextStyle::Body, text_size),
+        (TextStyle::Monospace, code),
+        // The editor's # heading is 1.6x the text size; the library scales
+        // the smaller heading levels down from this one.
+        (TextStyle::Heading, text_size * 1.6),
+        (TextStyle::Small, text_size * 0.75),
+    ] {
+        if let Some(font) = styles.get_mut(&style) {
+            font.size = size;
+        }
+    }
 }
 
 /// Draw the whole preview.
 pub fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, view: PreviewView, state: &mut PreviewState) {
-    let PreviewView { theme, image_base, scroll_top, follow } = view;
+    let PreviewView { theme, image_base, scroll_top, follow, text_size } = view;
+    use_text_size(ui, text_size, theme.dark);
     let mut area = egui::ScrollArea::vertical().id_salt("preview");
     if scroll_top {
         area = area.vertical_scroll_offset(0.0);
@@ -426,6 +454,24 @@ fn is_definition(line: &str) -> bool {
     }
 }
 
+/// Preview of a config file (not Markdown): the whole file as one terminal
+/// block, line for line, colored as `lang` (plain text if None).
+/// Markdown rules don't apply, so `!` lines stay lines and a row of
+/// dashes doesn't turn the text above it into a heading.
+pub fn show_code(ui: &mut egui::Ui, text: &str, lang: Option<Lang>, theme: &Theme, scroll_top: bool, text_size: f32) {
+    use_text_size(ui, text_size, theme.dark);
+    let mut area = egui::ScrollArea::vertical().id_salt("preview");
+    if scroll_top {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area.auto_shrink(false)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            let tag = lang.map_or("text", Lang::label);
+            code_block(ui, text, lang, tag, theme, 0);
+        });
+}
+
 /// How far code blocks are pushed in from the left: about one tab
 /// (4 characters of 13 px monospace). Only the display is indented;
 /// the Markdown text itself stays standard.
@@ -441,19 +487,23 @@ fn code_block(ui: &mut egui::Ui, body: &str, lang: Option<Lang>, tag: &str, them
     // A LayoutJob is a piece of text where each part can have its own
     // color/font. We add one part per highlighted token.
     let mut job = LayoutJob::default();
-    let font = FontId::monospace(13.0);
+    // The preview's code size (set by `use_text_size`, to match the editor).
+    let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
     // A block written inside a list item is indented to sit under the
     // item's text; that indent is Markdown, not config, so take it off.
     let dedented = dedent(body.trim_end_matches('\n'), indent);
     let code = dedented.as_str();
+    // Same line spacing as the editor, so a config reads the same in both panes.
+    let line_height = Some(font.size * crate::editor::LINE_SPACING);
+    let format = |color| TextFormat { line_height, ..TextFormat::simple(font.clone(), color) };
     match lang {
         Some(lang) => {
             for (piece, kind) in highlight::highlight(code, lang) {
-                job.append(&piece, 0.0, TextFormat::simple(font.clone(), theme.color_for(&piece, kind)));
+                job.append(&piece, 0.0, format(theme.color_for(&piece, kind)));
             }
         }
         // A language we don't color (python, plain ```): one plain color.
-        None => job.append(code, 0.0, TextFormat::simple(font.clone(), theme.color(highlight::Kind::Text))),
+        None => job.append(code, 0.0, format(theme.color(highlight::Kind::Text))),
     }
     // Title bar label: "cisco", "python" ... or "text" for a plain ``` block.
     let label = match lang {

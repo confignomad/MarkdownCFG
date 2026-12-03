@@ -327,6 +327,88 @@ fn task_len(body: &str) -> usize {
     if is_task { bullet_len(body) + 4 } else { 0 }
 }
 
+/// Break button: end the line with a backslash, so the next line starts on a
+/// new line in every Markdown reader (normally lines in a paragraph flow
+/// together into one). With several lines selected, each one gets it.
+/// Click again to take them off (toggle).
+///
+/// Skipped where a backslash would show up as a plain "\" instead: the last
+/// line of a paragraph (blank line or end of file after it), a line followed
+/// by a new list item, heading, quote, table or fence, headings themselves,
+/// and lines inside code blocks.
+pub fn line_breaks(text: &str, sel: Range<usize>) -> Edit {
+    let (start, end) = line_block(text, &sel);
+    let code = crate::md_style::code_blocks(text);
+
+    // Byte range of each selected line (without its "\n").
+    let mut lines = Vec::new();
+    let mut pos = start;
+    for line in text[start..end].split('\n') {
+        lines.push(pos..pos + line.len());
+        pos += line.len() + 1;
+    }
+
+    // Lines where a break works: text that the next line continues.
+    let targets: Vec<Range<usize>> = lines
+        .into_iter()
+        .filter(|r| {
+            let line = &text[r.clone()];
+            let next = text.get(r.end + 1..).map(|rest| rest.split('\n').next().unwrap_or(""));
+            !line.trim().is_empty()
+                && !line.trim_start().starts_with('#')
+                && !code.iter().any(|b| b.contains(&r.start))
+                && r.end < text.len() // there is a next line at all
+                && next.is_some_and(continues_paragraph)
+        })
+        .collect();
+    if targets.is_empty() {
+        return Edit { text: text.to_string(), selection: sel };
+    }
+
+    // Toggle: if every one already ends with "\", take them off.
+    let remove = targets.iter().all(|r| text[r.clone()].ends_with('\\'));
+    let mut out = text.to_string();
+    let mut shift: isize = 0; // how much the end of the selection moves
+    // From the last line backwards, so earlier positions stay valid.
+    for r in targets.iter().rev() {
+        if remove {
+            out.remove(r.end - 1);
+            shift -= 1;
+        } else if !text[r.clone()].ends_with('\\') {
+            out.insert(r.end, '\\');
+            shift += 1;
+        }
+    }
+    let cursor = (end as isize + shift) as usize;
+    Edit { text: out, selection: cursor..cursor }
+}
+
+/// Shift+Enter: a line break right here, i.e. "\" and a new line, so the
+/// new line shows as a new line in every Markdown reader.
+pub fn break_here(text: &str, sel: Range<usize>) -> Edit {
+    let out = format!("{}\\\n{}", &text[..sel.start], &text[sel.end..]);
+    let cursor = sel.start + 2;
+    Edit { text: out, selection: cursor..cursor }
+}
+
+/// Does `line` carry on the paragraph above it? (Rather than starting
+/// something new: a blank line, list item, heading, quote, table, fence
+/// or horizontal rule.)
+fn continues_paragraph(line: &str) -> bool {
+    let t = line.trim_start();
+    let starts_new = t.is_empty()
+        || t.starts_with('#')
+        || t.starts_with('>')
+        || t.starts_with('|')
+        || t.starts_with("```")
+        || t.starts_with("~~~")
+        || bullet_len(t) > 0
+        || number_len(t) > 0
+        || t.starts_with("---")
+        || t.starts_with("***");
+    !starts_new
+}
+
 /// Quote button: put "> " in front of every line in the selection, or
 /// take it off again if they all have it (toggle).
 /// Blank lines inside a quote get a bare ">" so the quote doesn't break in two.
@@ -603,6 +685,35 @@ mod tests {
         // Empty line: a new checkbox, cursor after it.
         let e = checklist("", 0..0);
         assert_eq!((e.text.as_str(), e.selection), ("- [ ] ", 6..6));
+    }
+
+    #[test]
+    fn line_break_button() {
+        // Backslashes again: check directly (the run helper uses [ ]).
+        let all = |t: &str| line_breaks(t, 0..t.len()).text;
+        // Each line that the next one continues gets a "\"; the last line of
+        // the paragraph doesn't (it would show as a plain backslash).
+        assert_eq!(all("Use the toolbar,\nand Ctrl + to zoom.\n"), "Use the toolbar,\\\nand Ctrl + to zoom.\n");
+        assert_eq!(all("one\ntwo\nthree"), "one\\\ntwo\\\nthree");
+        // Click again: removed.
+        assert_eq!(all("one\\\ntwo\\\nthree"), "one\ntwo\nthree");
+        // Not before a blank line, a list item or a heading, and not on a heading.
+        assert_eq!(all("para\n\nnext"), "para\n\nnext");
+        assert_eq!(all("text\n- item"), "text\n- item");
+        assert_eq!(all("# Title\ntext"), "# Title\ntext");
+        // Not inside a code block.
+        let code = "```\nline one\nline two\n```\n";
+        assert_eq!(all(code), code);
+        // Cursor on a line (nothing selected): just that line.
+        let e = line_breaks("first\nsecond\nthird", 2..2);
+        assert_eq!(e.text, "first\\\nsecond\nthird");
+    }
+
+    #[test]
+    fn shift_enter_breaks_here() {
+        let e = break_here("Use the toolbar, and zoom", 16..17);
+        assert_eq!(e.text, "Use the toolbar,\\\nand zoom");
+        assert_eq!(e.selection, 18..18); // start of the new line
     }
 
     #[test]

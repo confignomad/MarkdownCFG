@@ -16,7 +16,11 @@ use std::path::{Path, PathBuf};
 
 /// Shown when the app starts with no file, so you can see what it does.
 /// (Addresses are RFC 1918 private and 2001:db8::/32 documentation ranges.)
-const WELCOME: &str = include_str!("../examples/welcome.md");
+/// The welcome page is built into the program from examples/welcome.md.
+/// On Windows, git usually checks that file out with "\r\n" line endings,
+/// so it's cleaned to plain "\n" once, the first time it's used (LazyLock).
+static WELCOME: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| file_ops::normalize_newlines(include_str!("../examples/welcome.md").to_string()));
 
 /// Something that would throw away the current text. If there are
 /// unsaved changes we park it here and ask first.
@@ -34,6 +38,7 @@ pub struct MdReader {
     path: Option<PathBuf>,     // the file it came from (None = not saved yet)
     dirty: bool,               // unsaved changes?
     crlf: bool,                // file had Windows \r\n line endings (kept on save)
+    kind: file_ops::DocKind,   // Markdown, or a config file shown as it is (by extension)
     theme: Theme,              // highlight colors from theme.toml
     theme_pref: ThemePreference, // View > Theme: Dark, Light or Follow system
     layout: Layout,            // Editor only, Split, or Preview only
@@ -46,6 +51,7 @@ pub struct MdReader {
     publish: PublishWindow,    // Tools > Publish check
     look: editor::EditorLook,  // the editor's Markdown coloring (cached)
     mono: bool,                // View > Monospace editor font
+    text_size: f32,            // View > Text size: editor and preview, in points
     outline: bool,             // View > Outline panel (headings on the left)
     recent: Vec<PathBuf>,      // File > Open Recent, newest first
     // Undo for toolbar edits: (text before, text after) for each edit.
@@ -108,10 +114,11 @@ impl MdReader {
         let (theme, status) = Theme::load();
         let mut app = MdReader {
             ctx: cc.egui_ctx.clone(),
-            text: WELCOME.to_string(),
+            text: WELCOME.clone(),
             path: None,
             dirty: false,
             crlf: false,
+            kind: file_ops::DocKind::Markdown,
             theme,
             theme_pref,
             layout: cc
@@ -127,6 +134,10 @@ impl MdReader {
             publish: PublishWindow::default(),
             look: editor::EditorLook::default(),
             mono: cc.storage.and_then(|s| eframe::get_value(s, "mono")).unwrap_or(false),
+            text_size: cc
+                .storage
+                .and_then(|s| eframe::get_value::<f32>(s, "text_size"))
+                .map_or(editor::DEFAULT_TEXT_SIZE, |size| size.clamp(*editor::TEXT_SIZES.start(), *editor::TEXT_SIZES.end())),
             outline: cc.storage.and_then(|s| eframe::get_value(s, "outline")).unwrap_or(false),
             recent: cc.storage.and_then(|s| eframe::get_value(s, "recent")).unwrap_or_default(),
             format_undo: Vec::new(),
@@ -184,6 +195,7 @@ impl MdReader {
         self.text.clear();
         self.path = None;
         self.crlf = false; // new files use plain \n (every editor reads it)
+        self.kind = file_ops::DocKind::Markdown;
         self.dirty = false;
         self.status = "New file".into();
         self.format_undo.clear();
@@ -198,6 +210,9 @@ impl MdReader {
             Ok((text, crlf)) => {
                 self.text = text;
                 self.crlf = crlf;
+                // A .cisco-ios / .cfg / .sh ... file is shown as a config,
+                // not read as Markdown.
+                self.kind = file_ops::doc_kind(&path);
                 self.status = format!("Opened {}", file_ops::name(&path));
                 self.remember(&path);
                 self.path = Some(path);
@@ -307,6 +322,8 @@ impl MdReader {
                     self.status = "Saved theme.toml - colors applied".into();
                 }
                 self.remember(&path);
+                // Save As under a new extension can change how it's shown.
+                self.kind = file_ops::doc_kind(&path);
                 self.path = Some(path);
                 self.dirty = false;
             }
@@ -532,7 +549,7 @@ impl MdReader {
     /// Window title: "notes.md * - Markdown CFG" (the * means unsaved).
     /// The welcome page, untouched, is titled "Welcome".
     fn title(&self) -> String {
-        if self.path.is_none() && !self.dirty && self.text == WELCOME {
+        if self.path.is_none() && !self.dirty && self.text == *WELCOME {
             return "Welcome - Markdown CFG".into();
         }
         let star = if self.dirty { " *" } else { "" };
@@ -582,6 +599,11 @@ impl MdReader {
         }
         if can_edit && pressed(ctrl(Key::Space)) {
             self.format(Action::ClearFormat);
+        }
+        // Shift+Enter in the editor: a line break ("\" + new line) that every
+        // Markdown reader shows, where plain Enter lines flow together.
+        if can_edit && editor::has_focus(ctx) && pressed(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)) {
+            self.format(Action::BreakHere);
         }
         if pressed(ctrl(Key::F)) {
             self.open_find(false);
@@ -688,19 +710,60 @@ impl MdReader {
                 let Some(range) = findings.get(i).map(|f| f.range.clone()) else { return };
                 self.convert_addresses(findings, |f| f.range == range);
             }
-            PublishAction::ConvertAllV6 => self.convert_addresses(findings, |f| f.kind == publish::Kind::PublicV6),
-            PublishAction::ConvertAllV4 => self.convert_addresses(findings, |f| f.kind == publish::Kind::PublicV4),
-            PublishAction::ConvertAllAsn => {
-                self.convert_addresses(findings, |f| f.kind == publish::Kind::PublicAsn);
+            PublishAction::ConvertAll(kind) => self.convert_addresses(findings, |f| f.kind == kind),
+            PublishAction::ScrubAll { note } => {
+                // Everything, plus the note, as ONE undo step: Ctrl+Z puts
+                // the whole document back the way it was.
+                let before = self.text.clone();
+                let (scrubbed, n) = publish::convert(&self.text, findings, |_| true);
+                self.text = scrubbed;
+                let noted = note && self.add_note();
+                self.record_edit(before);
+                self.status = format!(
+                    "Scrubbed {n} item{}{} (Ctrl+Z undoes it)",
+                    if n == 1 { "" } else { "s" },
+                    if noted { " and added the note" } else { "" }
+                );
             }
-            PublishAction::InsertNote => match publish::with_note(&self.text) {
-                Some((text, _)) => {
-                    let before = std::mem::replace(&mut self.text, text);
+            PublishAction::InsertNote => {
+                let before = self.text.clone();
+                if self.add_note() {
                     self.record_edit(before);
-                    self.status = "Added the publish check note (Ctrl+Z undoes it)".into();
+                    self.status = "Added the \"scrubbed\" note (Ctrl+Z undoes it)".into();
+                } else {
+                    self.status = "The document already has that note".into();
                 }
-                None => self.status = "The document already has that note".into(),
-            },
+            }
+        }
+    }
+
+    /// How the "scrubbed" note is written for this document: a Note box in
+    /// Markdown (None), comment lines starting with this in a config file,
+    /// or not at all for JSON, which has no comments.
+    fn note_style(&self) -> Option<Option<&'static str>> {
+        use crate::highlight::Lang;
+        match self.kind {
+            file_ops::DocKind::Markdown => Some(None),
+            file_ops::DocKind::Code(Some(Lang::Json)) => None,
+            file_ops::DocKind::Code(Some(Lang::Cisco)) => Some(Some("! ")),
+            file_ops::DocKind::Code(_) => Some(Some("# ")), // junos, bash, yaml, plain text
+        }
+    }
+
+    /// Put the "scrubbed" note into the text. False if it was already there
+    /// (or the file can't take one).
+    fn add_note(&mut self) -> bool {
+        let added = match self.note_style() {
+            Some(None) => publish::with_note(&self.text).map(|(text, _)| text),
+            Some(Some(comment)) => publish::with_comment_note(&self.text, comment),
+            None => None,
+        };
+        match added {
+            Some(text) => {
+                self.text = text;
+                true
+            }
+            None => false,
         }
     }
 
@@ -738,10 +801,16 @@ impl MdReader {
             marks: &self.marks,
             scroll_to: self.scroll_to.take(), // only scroll once
             scroll_top: std::mem::take(&mut self.scroll_top_editor),
+            kind: self.kind,
+            text_size: self.text_size,
         };
         let shown = editor::show(ui, &mut self.text, &mut self.look, view);
         if shown.changed {
             self.dirty = true;
+            // Text pasted or dropped in can bring a stray "\r" (^M) with it.
+            if self.text.contains('\r') {
+                self.text = file_ops::normalize_newlines(std::mem::take(&mut self.text));
+            }
         }
         // The preview follows only when the editor actually moved, so the
         // reader can still scroll the preview on its own.
@@ -753,6 +822,24 @@ impl MdReader {
             self.last_selection = shown.selection;
         }
         self.refocus = self.refocus.saturating_sub(1);
+        if let Some(item) = shown.menu {
+            self.menu_item(item);
+        }
+    }
+
+    /// Something picked in the editor's right-click menu.
+    fn menu_item(&mut self, item: editor::MenuItem) {
+        use editor::MenuItem;
+        match item {
+            MenuItem::SelectAll => {
+                self.refocus_selection = Some(editor::select(&self.ctx, &self.text, 0..self.text.len()));
+                self.refocus = 2;
+            }
+            MenuItem::Format(action) => self.format(action),
+            // Done in the editor: the window sends the text box a cut, copy
+            // or paste, exactly like Ctrl+X / Ctrl+C / Ctrl+V.
+            MenuItem::Cut | MenuItem::Copy | MenuItem::Paste => {}
+        }
     }
 
     /// The outline: every heading in the document, click one to jump to it.
@@ -765,6 +852,12 @@ impl MdReader {
         ui.label(egui::RichText::new("Outline").strong());
         ui.separator();
 
+        // A config file has no headings: its # lines are comments (bash,
+        // junos), not titles.
+        if let file_ops::DocKind::Code(_) = self.kind {
+            ui.weak("Not a Markdown file: no headings.");
+            return;
+        }
         let headings = outline::headings(&self.text);
         if headings.is_empty() {
             ui.weak("No headings yet");
@@ -807,12 +900,19 @@ impl MdReader {
 
     /// The rendered preview.
     fn preview_pane(&mut self, ui: &mut egui::Ui) {
+        // A config file: shown as it is, one terminal block, not as Markdown.
+        if let file_ops::DocKind::Code(lang) = self.kind {
+            let top = std::mem::take(&mut self.scroll_top_preview);
+            preview::show_code(ui, &self.text, lang, &self.theme, top, self.text_size);
+            return;
+        }
         let base = file_ops::image_base(self.path.as_deref());
         let view = preview::PreviewView {
             theme: &self.theme,
             image_base: &base,
             scroll_top: std::mem::take(&mut self.scroll_top_preview),
             follow: (self.follow_preview && self.sync_scroll).then_some(self.editor_top),
+            text_size: self.text_size,
         };
         preview::show(ui, &mut self.cache, &self.text, view, &mut self.preview_state);
     }
@@ -894,6 +994,17 @@ impl MdReader {
         }
     }
 
+    /// View > Text size: kept between the smallest and largest allowed.
+    fn set_text_size(&mut self, size: f32) {
+        let size = size.clamp(*editor::TEXT_SIZES.start(), *editor::TEXT_SIZES.end());
+        if size != self.text_size {
+            self.text_size = size;
+            // The preview remembers how tall each piece was, to skip drawing
+            // what's off screen; at a new size those heights are wrong.
+            self.preview_state = Default::default();
+        }
+    }
+
     fn view_menu(&mut self, ui: &mut egui::Ui) {
         for layout in [Layout::Editor, Layout::Split, Layout::Preview] {
             if ui.radio(self.layout == layout, layout.menu_label()).clicked() {
@@ -920,6 +1031,20 @@ impl MdReader {
             .on_hover_text("Scrolling the editor scrolls the preview to the same place");
         ui.checkbox(&mut self.outline, "Outline panel")
             .on_hover_text("The document's headings, on the left - click one to jump to it");
+        ui.menu_button("Text size", |ui| {
+            if ui.button("Larger").clicked() {
+                self.set_text_size(self.text_size + 1.0);
+            }
+            if ui.button("Smaller").clicked() {
+                self.set_text_size(self.text_size - 1.0);
+            }
+            let reset = format!("Reset ({:.0})", editor::DEFAULT_TEXT_SIZE);
+            if ui.button(reset).clicked() {
+                self.set_text_size(editor::DEFAULT_TEXT_SIZE);
+            }
+        })
+        .response
+        .on_hover_text("The size of the document text, the same in the editor and the preview");
         ui.checkbox(&mut self.mono, "Monospace editor font");
         ui.separator();
         if ui.button("Colors...").on_hover_text("Pick the code block colors").clicked() {
@@ -1086,6 +1211,16 @@ impl eframe::App for MdReader {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!("Zoom {:.0}%", ctx.zoom_factor() * 100.0));
+                    ui.separator();
+                    // Text size: drawn right to left, so "+" comes first.
+                    if ui.small_button("+").on_hover_text("Larger text").clicked() {
+                        self.set_text_size(self.text_size + 1.0);
+                    }
+                    ui.label(format!("Text {:.0}", self.text_size))
+                        .on_hover_text("Document text size, the same in the editor and the preview (View > Text size)");
+                    if ui.small_button("-").on_hover_text("Smaller text").clicked() {
+                        self.set_text_size(self.text_size - 1.0);
+                    }
                 });
             });
         });
@@ -1134,8 +1269,11 @@ impl eframe::App for MdReader {
         if self.publish.open {
             // Scan fresh each frame while the window is open, so the list
             // follows your edits.
-            let findings = publish::scan(&self.text);
-            if let Some(action) = self.publish.show(&ctx, &self.text, &findings) {
+            // A config file is read as config from top to bottom.
+            let all_code = matches!(self.kind, file_ops::DocKind::Code(_));
+            let findings = publish::scan_doc(&self.text, all_code);
+            let can_note = self.note_style().is_some();
+            if let Some(action) = self.publish.show(&ctx, &self.text, &findings, can_note) {
                 self.publish_action(action, &findings);
             }
         }
@@ -1161,10 +1299,25 @@ impl eframe::App for MdReader {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "zoom", &self.ctx.zoom_factor());
         eframe::set_value(storage, "mono", &self.mono);
+        eframe::set_value(storage, "text_size", &self.text_size);
         eframe::set_value(storage, "outline", &self.outline);
         eframe::set_value(storage, "sync_scroll", &self.sync_scroll);
         eframe::set_value(storage, "theme", &pref_name(self.theme_pref));
         eframe::set_value(storage, "layout", &self.layout.name());
         eframe::set_value(storage, "recent", &self.recent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The welcome page must have plain "\n" line endings even when git
+    /// checked welcome.md out with "\r\n" (Windows): a "\r" left in shows in
+    /// the editor as a stray character at the end of every line.
+    #[test]
+    fn welcome_has_no_carriage_returns() {
+        assert!(!WELCOME.contains('\r'));
+        assert!(WELCOME.starts_with("# Welcome"));
     }
 }

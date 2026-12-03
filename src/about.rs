@@ -39,6 +39,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+I", "Italic"),
     ("Ctrl+Shift+X", "Strikethrough"),
     ("Ctrl+Space", "Clear formatting"),
+    ("Shift+Enter", "Line break (shows in every Markdown reader)"),
     ("Ctrl+Z", "Undo"),
     ("Ctrl+Y", "Redo"),
     ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / Cut / Paste"),
@@ -221,8 +222,11 @@ fn license_tab(ui: &mut egui::Ui) {
     ui.add_space(8.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         // The LICENSE file has hard line breaks; join each paragraph's lines
-        // so the text wraps neatly to the window width.
-        for paragraph in LICENSE_TEXT.split("\n\n") {
+        // so the text wraps neatly to the window width. On Windows git may
+        // check it out with "\r\n" endings, so drop the \r first or the
+        // blank lines between paragraphs aren't found.
+        let license = LICENSE_TEXT.replace('\r', "");
+        for paragraph in license.split("\n\n") {
             let flowing = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
             ui.label(flowing);
             ui.add_space(4.0);

@@ -45,9 +45,16 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
   git-ignored). Zoom and window size are saved by eframe persistence.
 - Toolbar actions are pure functions in `src/format.rs` with tests; egui
   plumbing stays in `src/editor.rs`. Editor highlighting lives in `src/md_style.rs`.
-- Publish check (`src/publish.rs`): generic rules only (public IPs, secrets). Never put
-  work- or employer-specific terms in this public app. Its rules mirror
-  `..\_tools\prepush_check.py`; keep them in step.
+- Publish check (`src/publish.rs`): generic rules only (public IPs, AS numbers, secrets,
+  the hostname/domain a config sets). Never put work- or employer-specific terms in this
+  public app. Its address rules mirror `..\_tools\prepush_check.py`; keep them in step.
+  All stand-ins come from `Plans` (one per real value, same everywhere). Scrub
+  everything + note is ONE undo step. The note is a Markdown box or config comments
+  (`app::note_style`); JSON gets none.
+- Text size (`app.text_size`, View > Text size, status bar): editor sizes come from it
+  (`editor::code_size`, heading multipliers); the preview sets its own `ui` text styles
+  and text color in `preview::use_text_size`, never the global style. Keep the two panes
+  matching: size, color, and code line spacing (`editor::LINE_SPACING`).
 - Tests that need public IPs or secret-looking strings build them at run time
   (`v4([..])`, keyword in a variable), so no literal public address or credential is
   ever in the source: the pre-push check must stay clean on `.rs` files too.
@@ -61,6 +68,10 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
   `[code_light]` was dropped). Title bar/border are derived from `background`.
 - Code block indent is display-only (preview `CODE_INDENT`, editor `CODE_INDENT` as
   LayoutJob leading space). Never indent fences in the text: 4+ spaces breaks them.
+- Non-Markdown files (`file_ops::doc_kind`, by extension: .cisco-ios/.cfg/.conf ->
+  cisco, .junos, .sh, .yml/.json, .txt/.log plain) are `DocKind::Code`: the editor is
+  one terminal (no Markdown styling, no bands), the preview is one block
+  (`preview::show_code`), the outline is empty. Never run Markdown rules on a config.
 - Every fenced block is drawn as a terminal block; cisco/junos/bash get colors,
   other languages plain text. The editor paints its own background + code bands into
   a reserved shape slot under the TextEdit (`editor::code_bands`).
@@ -71,6 +82,14 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
   keeps the last one in `last_selection`, and `editor::apply` uses that when the
   editor isn't focused. Without it every selection-based action (Bold, fence,
   Table > From selection) acted on an empty range at the end of the file.
+- Right-click menu (`editor::context_menu`, handled in `app::menu_item`): egui's
+  TextEdit moves the cursor on ANY mouse button and keeps dragging it while the button
+  is held, so `editor::show` saves the selection at the right-click and restores it
+  every frame until release (`EditorLook::right_click_kept`). Pressing on a menu item
+  takes focus from the TextEdit, which drops its selection, so the menu works from the
+  selection saved at the right-click (kept until the menu closes) and puts it back
+  before sending `ViewportCommand::RequestCut/Copy/Paste` (the exact path of Ctrl+X/C/V).
+  The editor tests drive this through real egui frames (`tests::Harness`).
 - egui's built-in fonts have no emoji/symbol glyphs (we skip the emoji fonts to stay
   small): draw icons by hand (see `about::info_button`) or use text labels.
 - App icon = Ron's personal brand mark (assets/). Keep the core mark unchanged.

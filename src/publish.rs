@@ -25,6 +25,30 @@ pub enum Kind {
     /// set aside for documentation or private use.
     PublicAsn,
     Secret,
+    /// A device name set with `hostname` (or Junos `host-name`), and every
+    /// other place it appears: prompts, descriptions, comments.
+    Hostname,
+    /// A domain set with `ip domain name` / `domain-name`, and every other
+    /// place it appears.
+    Domain,
+    /// `snmp-server location` (often the site's street address) or
+    /// `snmp-server contact` (a person's name, email or phone).
+    SnmpInfo,
+}
+
+impl Kind {
+    /// The short name shown in the window's list.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::PublicV4 => "IPv4",
+            Kind::PublicV6 => "IPv6",
+            Kind::PublicAsn => "AS",
+            Kind::Secret => "Secret",
+            Kind::Hostname => "Hostname",
+            Kind::Domain => "Domain",
+            Kind::SnmpInfo => "SNMP",
+        }
+    }
 }
 
 /// One thing found in the document.
@@ -40,21 +64,163 @@ pub struct Finding {
     pub label: String,
 }
 
-/// Scan the whole document.
+/// Scan a Markdown document (the tests' shorthand for `scan_doc`).
+#[cfg(test)]
 pub fn scan(text: &str) -> Vec<Finding> {
+    scan_doc(text, false)
+}
+
+/// Scan the whole document. `all_code`: the file is a config, not Markdown
+/// (a .cisco-ios, .cfg, .sh ... file), so every line is read as config.
+pub fn scan_doc(text: &str, all_code: bool) -> Vec<Finding> {
     // Secrets are looked for more widely inside code blocks (configs).
-    let blocks = md_style::code_blocks(text);
+    let blocks = if all_code { Vec::new() } else { md_style::code_blocks(text) };
     let mut found = Vec::new();
     let mut line_start = 0;
     for (n, line) in text.split_inclusive('\n').enumerate() {
-        let in_code = blocks.iter().any(|b| b.contains(&line_start));
+        let in_code = all_code || blocks.iter().any(|b| b.contains(&line_start));
         addresses(line, line_start, n + 1, &mut found);
         asns(line, line_start, n + 1, &mut found);
         secrets(line, line_start, n + 1, in_code, &mut found);
+        snmp_info(line, line_start, n + 1, in_code, &mut found);
         line_start += line.len();
     }
+    names(text, &mut found);
     found.sort_by_key(|f| f.range.start);
     found
+}
+
+// ---------------------------------------------------------------------
+// SNMP location and contact
+// ---------------------------------------------------------------------
+
+/// `snmp-server location 123 Main St` / `snmp-server contact Jane x1234`,
+/// Junos `set snmp location "..."`, and inside a Junos `snmp { }` block
+/// `location "...";`. The value is the rest of the line (inside the quotes
+/// if it has them): a street address or a person, either way not for sharing.
+fn snmp_info(line: &str, line_start: usize, line_no: usize, in_code: bool, found: &mut Vec<Finding>) {
+    let lower = line.to_ascii_lowercase();
+    let trimmed = lower.trim_start();
+    // Where the value starts (byte offset in the line), and which one it is.
+    let mut hit: Option<(usize, &str)> = None;
+    for what in ["location", "contact"] {
+        for prefix in [format!("snmp-server {what} "), format!("snmp {what} ")] {
+            // "snmp-server location ..." or Junos "set snmp location ...".
+            if let Some(at) = lower.find(&prefix)
+                && (at == line.len() - trimmed.len() || lower[..at].trim_end().ends_with("set"))
+            {
+                hit = Some((at + prefix.len(), what));
+            }
+        }
+        // Junos brace style, inside `snmp { }`: `location "Bldg 4";`.
+        // Only in config (a sentence can start with "location" too).
+        if in_code && trimmed.starts_with(&format!("{what} \"")) {
+            hit = Some((line.len() - trimmed.len() + what.len() + 1, what));
+        }
+    }
+    let Some((from, what)) = hit else { return };
+
+    // The value: the rest of the line, inside its quotes if it has them.
+    let rest = &line[from..];
+    let value = rest.trim_end().trim_end_matches(';').trim();
+    let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+    if value.is_empty() || value.starts_with("{{") || value.starts_with('<') || value.starts_with('$') {
+        return; // nothing there, or already a placeholder
+    }
+    let start = from + rest.find(value).unwrap_or(0);
+    found.push(Finding {
+        kind: Kind::SnmpInfo,
+        range: line_start + start..line_start + start + value.len(),
+        line: line_no,
+        label: format!("snmp {what}: {value}"),
+    });
+}
+
+// ---------------------------------------------------------------------
+// Hostnames and domain names
+// ---------------------------------------------------------------------
+
+/// Find the device names and domain names the document sets, then every
+/// place each one appears (a prompt like `CORE-SW1#`, a description, a
+/// comment), so replacing them leaves nothing behind.
+fn names(text: &str, found: &mut Vec<Finding>) {
+    // What the config sets: (kind, the name).
+    let mut defined: Vec<(Kind, String)> = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let lower: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
+        let lw: Vec<&str> = lower.iter().map(String::as_str).collect();
+        // The word after `key` (the value), with a Junos ";" taken off.
+        let after = |key: &str| {
+            lw.iter().position(|w| *w == key).and_then(|i| words.get(i + 1)).map(|v| v.trim_end_matches(';'))
+        };
+        let name = match lw.as_slice() {
+            ["hostname", ..] => after("hostname").map(|v| (Kind::Hostname, v)),
+            _ if lw.contains(&"host-name") => after("host-name").map(|v| (Kind::Hostname, v)),
+            ["ip", "domain", "name", ..] => after("name").map(|v| (Kind::Domain, v)),
+            ["ip", "domain-name", ..] => after("domain-name").map(|v| (Kind::Domain, v)),
+            _ if lw.contains(&"domain-name") => after("domain-name").map(|v| (Kind::Domain, v)),
+            _ => None,
+        };
+        if let Some((kind, value)) = name
+            && !is_placeholder_name(kind, value)
+            && !defined.iter().any(|(_, d)| d.eq_ignore_ascii_case(value))
+        {
+            defined.push((kind, value.to_string()));
+        }
+    }
+
+    // Every place each name appears, as a whole word (any upper/lower case).
+    let lower_text = text.to_ascii_lowercase();
+    for (kind, name) in &defined {
+        let needle = name.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(i) = lower_text[from..].find(&needle) {
+            let start = from + i;
+            let end = start + needle.len();
+            from = end;
+            if !whole_name(text, start, end, *kind) {
+                continue;
+            }
+            let line = text[..start].matches('\n').count() + 1;
+            let label = text[start..end].to_string();
+            found.push(Finding { kind: *kind, range: start..end, line, label });
+        }
+    }
+}
+
+/// Is text[start..end] a name on its own, not part of a longer one?
+/// "SW1" inside "CORE-SW1" doesn't count. A domain may be the end of a
+/// longer name, though: "sw1.corp.example.net" contains the domain.
+fn whole_name(text: &str, start: usize, end: usize, kind: Kind) -> bool {
+    let name_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let before = text[..start].chars().next_back();
+    let after = text[end..].chars().next();
+    let before_ok = match kind {
+        Kind::Domain => before.is_none_or(|c| !name_char(c)), // "." before is fine
+        _ => before.is_none_or(|c| !name_char(c) && c != '.'),
+    };
+    let after_ok = after.is_none_or(|c| !name_char(c));
+    before_ok && after_ok
+}
+
+/// Already an example or a placeholder? Then there's nothing to hide.
+/// Hostnames: the factory defaults Switch / Router, EXAMPLE-..., {{ ... }}.
+/// Domains: the RFC 2606 example and test names.
+fn is_placeholder_name(kind: Kind, value: &str) -> bool {
+    let v = value.to_ascii_lowercase();
+    if v.is_empty() || v.starts_with("{{") || v.starts_with('<') || v.starts_with('$') {
+        return true;
+    }
+    match kind {
+        Kind::Hostname => matches!(v.as_str(), "switch" | "router") || v.starts_with("example"),
+        Kind::Domain => {
+            let reserved = ["example.com", "example.net", "example.org"];
+            reserved.iter().any(|r| v == *r || v.ends_with(&format!(".{r}")))
+                || [".example", ".test", ".invalid", ".localhost"].iter().any(|t| v.ends_with(t))
+        }
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -192,8 +358,77 @@ pub fn replacement(kind: Kind, addr: &str, plan: &[([u8; 3], [u8; 3])]) -> Optio
             let (_, doc) = plan.iter().find(|(from, _)| *from == [o[0], o[1], o[2]])?;
             Some(format!("{}.{}.{}.{}{suffix}", doc[0], doc[1], doc[2], o[3]))
         }
-        // Handled by asn_replacement, which needs its own plan.
-        Kind::PublicAsn | Kind::Secret => None,
+        // These have their own plans: see `Plans::instead`.
+        Kind::PublicAsn | Kind::Secret | Kind::Hostname | Kind::Domain | Kind::SnmpInfo => None,
+    }
+}
+
+/// Every stand-in, worked out once for the whole document, so the same
+/// real value always gets the same replacement everywhere.
+pub struct Plans {
+    v4: Vec<([u8; 3], [u8; 3])>,
+    asns: Vec<(u32, u32)>,
+    /// Real hostname (lower case) -> EXAMPLE-SW01, EXAMPLE-SW02 ...
+    hosts: Vec<(String, String)>,
+    /// Real domain (lower case) -> example.net, example.org, example.com ...
+    domains: Vec<(String, String)>,
+}
+
+/// Domains set aside for examples by RFC 2606, used in this order.
+const DOC_DOMAINS: [&str; 3] = ["example.net", "example.org", "example.com"];
+
+impl Plans {
+    pub fn new(findings: &[Finding], text: &str) -> Plans {
+        // First time each name is seen = its number.
+        let mut hosts: Vec<(String, String)> = Vec::new();
+        let mut domains: Vec<(String, String)> = Vec::new();
+        for f in findings {
+            let name = text[f.range.clone()].to_ascii_lowercase();
+            match f.kind {
+                Kind::Hostname if !hosts.iter().any(|(n, _)| *n == name) => {
+                    let stand_in = format!("EXAMPLE-SW{:02}", hosts.len() + 1);
+                    hosts.push((name, stand_in));
+                }
+                Kind::Domain if !domains.iter().any(|(n, _)| *n == name) => {
+                    let i = domains.len();
+                    let stand_in = match DOC_DOMAINS.get(i) {
+                        Some(d) => d.to_string(),
+                        None => format!("site{}.example.net", i + 1), // more than three
+                    };
+                    domains.push((name, stand_in));
+                }
+                _ => {}
+            }
+        }
+        Plans { v4: v4_plan(findings, text), asns: asn_plan(findings, text), hosts, domains }
+    }
+
+    /// What to put in place of this finding.
+    pub fn instead(&self, f: &Finding, text: &str) -> Option<String> {
+        let was = &text[f.range.clone()];
+        let lookup = |list: &[(String, String)]| {
+            let key = was.to_ascii_lowercase();
+            list.iter().find(|(from, _)| *from == key).map(|(_, to)| to.clone())
+        };
+        match f.kind {
+            Kind::PublicV4 | Kind::PublicV6 => replacement(f.kind, was, &self.v4),
+            Kind::PublicAsn => was
+                .parse::<u32>()
+                .ok()
+                .and_then(|asn| self.asns.iter().find(|(from, _)| *from == asn).map(|(_, to)| to.to_string())),
+            Kind::Hostname => lookup(&self.hosts),
+            Kind::Domain => lookup(&self.domains),
+            // The value becomes a placeholder you fill in when you use it.
+            Kind::Secret if f.label.starts_with("private key") => Some("{{ private_key }}".into()),
+            Kind::Secret => Some("{{ secret }}".into()),
+            Kind::SnmpInfo if f.label.starts_with("snmp location") => Some("{{ snmp_location }}".into()),
+            Kind::SnmpInfo => Some("{{ snmp_contact }}".into()),
+        }
+    }
+
+    /// How many real /24 networks there are (only 3 documentation ones).
+    pub fn v4_networks(&self) -> usize {
+        self.v4.len()
     }
 }
 
@@ -218,21 +453,12 @@ pub fn asn_plan(findings: &[Finding], text: &str) -> Vec<(u32, u32)> {
 /// Replace the findings that `pick` chooses with documentation addresses.
 /// Returns the new text and how many were replaced.
 pub fn convert(text: &str, findings: &[Finding], pick: impl Fn(&Finding) -> bool) -> (String, usize) {
-    let plan = v4_plan(findings, text);
-    let asns = asn_plan(findings, text);
+    let plans = Plans::new(findings, text);
     let mut out = text.to_string();
     let mut count = 0;
     // From the end backwards, so earlier positions stay valid.
     for f in findings.iter().rev().filter(|f| pick(f)) {
-        let was = &text[f.range.clone()];
-        let new = if f.kind == Kind::PublicAsn {
-            was.parse::<u32>().ok().and_then(|asn| {
-                asns.iter().find(|(from, _)| *from == asn).map(|(_, to)| to.to_string())
-            })
-        } else {
-            replacement(f.kind, was, &plan)
-        };
-        if let Some(new) = new {
+        if let Some(new) = plans.instead(f, text) {
             out.replace_range(f.range.clone(), &new);
             count += 1;
         }
@@ -244,19 +470,54 @@ pub fn convert(text: &str, findings: &[Finding], pick: impl Fn(&Finding) -> bool
 // The "this was checked" note
 // ---------------------------------------------------------------------
 
-/// The note saying what was taken out, with the RFCs that define the
-/// ranges it was swapped for. Written as a Note box, which the preview
-/// and GitHub both draw as one.
-pub fn note() -> &'static str {
-    "> [!NOTE]\n\
-     > **Publish check applied.** Addresses and identifiers in this document are\n\
-     > examples, not real ones:\n\
-     >\n\
-     > - IPv4 uses the documentation ranges from RFC 5737 (192.0.2.0/24,\n\
-     >   198.51.100.0/24, 203.0.113.0/24).\n\
-     > - IPv6 uses the documentation prefix 2001:db8::/32 from RFC 3849.\n\
-     > - BGP AS numbers use the documentation range 64496-64511 from RFC 5398.\n\
-     > - Passwords, keys, community strings and hashes have been removed.\n"
+/// The first words of the note (also how we tell it's already there).
+const NOTE_TITLE: &str = "Scrubbed for publishing.";
+/// What older versions wrote, so their note isn't added a second time.
+const OLD_NOTE_TITLE: &str = "Publish check applied.";
+
+/// What the note says, line by line: what was replaced, and the RFCs that
+/// set aside the values it was replaced with.
+const NOTE_LINES: [&str; 7] = [
+    "Identifying details in this document were replaced with documentation values:",
+    "- IPv4: the RFC 5737 ranges 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24",
+    "- IPv6: the RFC 3849 prefix 2001:db8::/32",
+    "- BGP AS numbers: the RFC 5398 range 64496-64511",
+    "- Hostnames: EXAMPLE-SW01, EXAMPLE-SW02 ...; domains: example.net, example.org (RFC 2606)",
+    "- Passwords, keys, community strings and hashes: {{ placeholders }}",
+    "- SNMP location and contact: {{ placeholders }}",
+];
+
+/// The note as a Markdown Note box, which the preview and GitHub both
+/// draw as one.
+pub fn note() -> String {
+    let mut out = format!("> [!NOTE]\n> **{NOTE_TITLE}** {}\n>\n", NOTE_LINES[0]);
+    for line in &NOTE_LINES[1..] {
+        out.push_str(&format!("> {line}\n"));
+    }
+    out
+}
+
+/// The note as comment lines for a config file, e.g. "! " for Cisco or
+/// "# " for Junos, bash and YAML.
+pub fn note_as_comments(comment: &str) -> String {
+    let mut out = format!("{comment}{NOTE_TITLE} {}\n", NOTE_LINES[0]);
+    for line in &NOTE_LINES[1..] {
+        out.push_str(&format!("{comment}{line}\n"));
+    }
+    out.push_str(comment.trim_end()); // a bare "!" / "#" line to close it off
+    out.push('\n');
+    out
+}
+
+/// Does the document already have the note (from this or an older version)?
+fn has_note(text: &str) -> bool {
+    text.contains(NOTE_TITLE) || text.contains(OLD_NOTE_TITLE)
+}
+
+/// A config file with the note added as comments at the very top.
+/// None if it already has it.
+pub fn with_comment_note(text: &str, comment: &str) -> Option<String> {
+    (!has_note(text)).then(|| format!("{}{text}", note_as_comments(comment)))
 }
 
 /// The document with the note added, and where the note now starts.
@@ -265,20 +526,21 @@ pub fn note() -> &'static str {
 /// stays first; otherwise at the very top. Adding it twice is pointless,
 /// so a document that already says it is left alone.
 pub fn with_note(text: &str) -> Option<(String, usize)> {
-    if text.contains("**Publish check applied.**") {
+    if has_note(text) {
         return None;
     }
+    let note = note();
     // Under a "# Title" line if that is how the document starts.
     let first = text.lines().next().unwrap_or("");
     let at = if first.trim_start().starts_with('#') { first.len() + 1 } else { 0 };
     let at = at.min(text.len());
 
-    let mut out = String::with_capacity(text.len() + note().len() + 2);
+    let mut out = String::with_capacity(text.len() + note.len() + 2);
     out.push_str(&text[..at]);
     if at > 0 {
         out.push('\n'); // a blank line between the title and the note
     }
-    out.push_str(note());
+    out.push_str(&note);
     if !text[at..].starts_with('\n') {
         out.push('\n');
     }
@@ -477,33 +739,46 @@ fn is_secret_value(v: &str) -> bool {
 /// What the window asks the app to do.
 pub enum PublishAction {
     GoTo(Range<usize>),
-    /// Convert the finding at this index to a documentation address.
+    /// Replace the finding at this index.
     Convert(usize),
-    ConvertAllV6,
-    ConvertAllV4,
-    ConvertAllAsn,
-    /// Add the note saying the check was applied.
+    /// Replace every finding of this kind.
+    ConvertAll(Kind),
+    /// Replace everything that was found, and add the note if `note`.
+    ScrubAll { note: bool },
+    /// Add the note saying the document was scrubbed.
     InsertNote,
 }
 
-#[derive(Default)]
 pub struct PublishWindow {
     pub open: bool,
+    /// The "add a note" checkbox (on unless you untick it).
+    add_note: bool,
+}
+
+impl Default for PublishWindow {
+    fn default() -> Self {
+        PublishWindow { open: false, add_note: true }
+    }
 }
 
 impl PublishWindow {
     /// Draw the window. `findings` = a fresh scan of the document.
-    pub fn show(&mut self, ctx: &egui::Context, text: &str, findings: &[Finding]) -> Option<PublishAction> {
+    /// `can_note`: the document can take the note (a JSON file can't: JSON
+    /// has no comments).
+    pub fn show(&mut self, ctx: &egui::Context, text: &str, findings: &[Finding], can_note: bool) -> Option<PublishAction> {
         if !self.open {
             return None;
         }
         let mut action = None;
         let mut open = true;
-        let plan = v4_plan(findings, text);
-        let asns = asn_plan(findings, text);
+        let plans = Plans::new(findings, text);
         let count = |k: Kind| findings.iter().filter(|f| f.kind == k).count();
         let (v4, v6, secrets) = (count(Kind::PublicV4), count(Kind::PublicV6), count(Kind::Secret));
         let asn_count = count(Kind::PublicAsn);
+        let (hosts, domains) = (count(Kind::Hostname), count(Kind::Domain));
+        let snmp = count(Kind::SnmpInfo);
+        let add_note = &mut self.add_note;
+        let noted = has_note(text); // the note is already in the document
 
         egui::Window::new("Publish check")
             .open(&mut open)
@@ -511,14 +786,25 @@ impl PublishWindow {
             .default_width(560.0)
             .show(ctx, |ui| {
                 if findings.is_empty() {
-                    ui.colored_label(egui::Color32::from_rgb(0x3F, 0xB9, 0x50), "Clean: no public addresses or secrets found.");
+                    ui.colored_label(
+                        egui::Color32::from_rgb(0x3F, 0xB9, 0x50),
+                        "Clean: no public addresses, hostnames, domains, SNMP location/contact or secrets found.",
+                    );
                     ui.weak("Private, CGNAT, loopback, link-local, documentation addresses and masks are fine.");
+                    if can_note {
+                        // Greyed out once the note is in: one is enough.
+                        let label = if noted { "Note added" } else { "Add the \"scrubbed\" note" };
+                        if ui.add_enabled(!noted, egui::Button::new(label)).clicked() {
+                            action = Some(PublishAction::InsertNote);
+                        }
+                    }
                     return;
                 }
                 ui.label(format!(
-                    "{v4} public IPv4   ·   {v6} public IPv6   ·   {asn_count} public AS   ·   {secrets} secrets"
+                    "{v4} public IPv4  ·  {v6} public IPv6  ·  {asn_count} public AS  ·  {hosts} hostname  ·  \
+                     {domains} domain  ·  {snmp} SNMP  ·  {secrets} secrets"
                 ));
-                ui.weak("Review before sharing. Go to selects it in the editor. Convert can be undone with Ctrl+Z.");
+                ui.weak("Review before sharing. Go to selects it in the editor. Every replacement can be undone with Ctrl+Z.");
                 ui.separator();
 
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -530,31 +816,17 @@ impl PublishWindow {
                         ui.end_row();
                         for (i, f) in findings.iter().enumerate() {
                             ui.monospace(f.line.to_string());
-                            let kind = match f.kind {
-                                Kind::PublicV4 => "IPv4",
-                                Kind::PublicV6 => "IPv6",
-                                Kind::PublicAsn => "AS",
-                                Kind::Secret => "Secret",
-                            };
-                            ui.monospace(format!("{kind}: {}", f.label));
-                            // AS numbers have their own plan, so they are
-                            // looked up here rather than in replacement().
-                            let instead = if f.kind == Kind::PublicAsn {
-                                text[f.range.clone()].parse::<u32>().ok().and_then(|asn| {
-                                    asns.iter().find(|(from, _)| *from == asn).map(|(_, to)| to.to_string())
-                                })
-                            } else {
-                                replacement(f.kind, &text[f.range.clone()], &plan)
-                            };
+                            ui.monospace(format!("{}: {}", f.kind.label(), f.label));
+                            let instead = plans.instead(f, text);
                             match &instead {
                                 Some(new) => ui.monospace(new),
-                                None => ui.weak("a placeholder, e.g. {{ secret }}"),
+                                None => ui.weak("-"),
                             };
                             ui.horizontal(|ui| {
                                 if ui.small_button("Go to").clicked() {
                                     action = Some(PublishAction::GoTo(f.range.clone()));
                                 }
-                                if instead.is_some() && ui.small_button("Convert").clicked() {
+                                if instead.is_some() && ui.small_button("Replace").clicked() {
                                     action = Some(PublishAction::Convert(i));
                                 }
                             });
@@ -564,45 +836,45 @@ impl PublishWindow {
                 });
 
                 ui.separator();
+                // One "replace all" button per kind, greyed out when there are none.
+                let mut replace_all = |ui: &mut egui::Ui, n: usize, kind: Kind, label: &str, hint: &str| {
+                    if ui.add_enabled(n > 0, egui::Button::new(label)).on_hover_text(hint).clicked() {
+                        action = Some(PublishAction::ConvertAll(kind));
+                    }
+                };
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(v6 > 0, egui::Button::new("Convert all IPv6")).on_hover_text("To 2001:db8::/32, keeping subnet and host").clicked() {
-                        action = Some(PublishAction::ConvertAllV6);
-                    }
-                    if ui
-                        .add_enabled(v4 > 0, egui::Button::new("Convert all IPv4"))
-                        .on_hover_text("To 192.0.2.x / 198.51.100.x / 203.0.113.x, one per /24, keeping the last octet")
-                        .clicked()
-                    {
-                        action = Some(PublishAction::ConvertAllV4);
-                    }
-                    if ui
-                        .add_enabled(asn_count > 0, egui::Button::new("Convert all AS numbers"))
-                        .on_hover_text("To 64496-64511, the documentation range in RFC 5398")
-                        .clicked()
-                    {
-                        action = Some(PublishAction::ConvertAllAsn);
-                    }
+                    replace_all(ui, v4, Kind::PublicV4, "All IPv4", "To 192.0.2.x / 198.51.100.x / 203.0.113.x (RFC 5737), one per /24, keeping the last octet");
+                    replace_all(ui, v6, Kind::PublicV6, "All IPv6", "To 2001:db8::/32 (RFC 3849), keeping subnet and host");
+                    replace_all(ui, asn_count, Kind::PublicAsn, "All AS numbers", "To 64496-64511 (RFC 5398)");
                 });
                 ui.horizontal(|ui| {
-                    if ui
-                        .button("Add \"checked\" note")
-                        .on_hover_text("Puts a Note box at the top saying what was replaced, with the RFCs")
-                        .clicked()
-                    {
-                        action = Some(PublishAction::InsertNote);
-                    }
+                    replace_all(ui, hosts, Kind::Hostname, "All hostnames", "To EXAMPLE-SW01, EXAMPLE-SW02 ... (the same name gets the same stand-in everywhere)");
+                    replace_all(ui, domains, Kind::Domain, "All domains", "To example.net, example.org, example.com (RFC 2606)");
+                    replace_all(ui, secrets, Kind::Secret, "All secrets", "To {{ secret }}: a placeholder to fill in when the config is used");
+                    replace_all(ui, snmp, Kind::SnmpInfo, "All SNMP info", "snmp-server location / contact to {{ snmp_location }} / {{ snmp_contact }}");
                 });
-                if plan.len() > DOC_NETS.len() {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let scrub = egui::Button::new(egui::RichText::new("Scrub everything").strong());
+                    if ui.add(scrub).on_hover_text("Replace everything in the list in one go (Ctrl+Z undoes it)").clicked() {
+                        action = Some(PublishAction::ScrubAll { note: *add_note && can_note && !noted });
+                    }
+                    // Greyed out once the note is in: one is enough.
+                    let label = if noted { "Note already added" } else { "Add a note saying what was scrubbed" };
+                    ui.add_enabled(can_note && !noted, egui::Checkbox::new(add_note, label))
+                        .on_hover_text(
+                            "A Note box at the top (Markdown) or comment lines (config files), listing what \
+                             was replaced and the RFCs behind the example values",
+                        );
+                });
+                if plans.v4_networks() > DOC_NETS.len() {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
                         format!(
                             "{} public /24 networks but only 3 documentation ranges: some will share one. Check them after converting.",
-                            plan.len()
+                            plans.v4_networks()
                         ),
                     );
-                }
-                if secrets > 0 {
-                    ui.weak("Secrets can't be converted: replace each one with a placeholder by hand.");
                 }
             });
         if !open {
@@ -804,5 +1076,114 @@ mod tests {
         let doc = "# Title\n";
         let (once, _) = with_note(doc).unwrap();
         assert!(with_note(&once).is_none());
+    }
+
+    // ----- hostnames, domains, secret placeholders, scrubbing -----------
+
+    /// A made-up config (lab names only). The secret is built at run time,
+    /// so this file has nothing credential-like in it.
+    fn sample_config() -> String {
+        let s = "secret";
+        format!(
+            "hostname CORE-SW1\n\
+             ip domain name corp.contoso.com\n\
+             !\n\
+             interface Gi1/0/1\n description Uplink to CORE-SW1 via core-sw1.corp.contoso.com\n\
+             !\n\
+             username admin privilege 15 {s} 9 $9$abcdefghij\n\
+             CORE-SW1#show version\n"
+        )
+    }
+
+    #[test]
+    fn finds_hostname_and_domain_everywhere() {
+        let t = sample_config();
+        let f = scan_doc(&t, true);
+        let of = |k: Kind| f.iter().filter(|x| x.kind == k).map(|x| &t[x.range.clone()]).collect::<Vec<_>>();
+        // Set on line 1, then in the description and the prompt; any case.
+        assert_eq!(of(Kind::Hostname), vec!["CORE-SW1", "CORE-SW1", "core-sw1", "CORE-SW1"]);
+        // Set on line 2, then as the end of a longer name.
+        assert_eq!(of(Kind::Domain), vec!["corp.contoso.com", "corp.contoso.com"]);
+    }
+
+    #[test]
+    fn placeholders_and_defaults_are_left_alone() {
+        let t = "hostname Switch\nip domain name example.net\nhostname {{ hostname }}\nset system host-name EXAMPLE-R1\n";
+        assert!(scan_doc(t, true).is_empty(), "{:?}", scan_doc(t, true));
+    }
+
+    #[test]
+    fn junos_names() {
+        let t = "set system host-name EDGE-R2\nset system domain-name lab.contoso.net\nadmin@EDGE-R2> show route\n";
+        let f = scan_doc(t, true);
+        assert_eq!(f.iter().filter(|x| x.kind == Kind::Hostname).count(), 2);
+        assert_eq!(f.iter().filter(|x| x.kind == Kind::Domain).count(), 1);
+    }
+
+    #[test]
+    fn scrub_everything() {
+        let t = sample_config();
+        let f = scan_doc(&t, true);
+        let (out, n) = convert(&t, &f, |_| true);
+        assert_eq!(n, f.len());
+        assert!(out.starts_with("hostname EXAMPLE-SW01\nip domain name example.net\n"), "{out}");
+        assert!(out.contains("description Uplink to EXAMPLE-SW01 via EXAMPLE-SW01.example.net"), "{out}");
+        assert!(out.contains("EXAMPLE-SW01#show version"), "{out}");
+        assert!(out.contains("9 {{ secret }}"), "{out}"); // the type digit stays
+        assert!(scan_doc(&out, true).is_empty(), "still flagged: {out}");
+    }
+
+    #[test]
+    fn two_hostnames_get_two_stand_ins() {
+        let t = "hostname CORE-SW1\n! peer is DIST-SW2\nhostname DIST-SW2\n";
+        let (out, _) = convert(t, &scan_doc(t, true), |_| true);
+        assert_eq!(out, "hostname EXAMPLE-SW01\n! peer is EXAMPLE-SW02\nhostname EXAMPLE-SW02\n");
+    }
+
+    #[test]
+    fn config_files_are_scanned_as_config() {
+        // Outside a ``` fence, a Markdown document only flags the
+        // unmistakable secrets; a config file is config from top to bottom.
+        let t = format!("tacacs-server {} 7 0822455D0A16\n", "key");
+        assert!(scan_doc(&t, false).is_empty());
+        assert_eq!(scan_doc(&t, true).len(), 1);
+    }
+
+    #[test]
+    fn snmp_location_and_contact() {
+        // Made-up site details.
+        let t = "snmp-server location 123 Example Rd, Bldg 4, Room 2\n\
+                 snmp-server contact Jane Doe x1234\n\
+                 set snmp location \"Lab rack 7\"\n\
+                 snmp {\n    contact \"noc-desk\";\n}\n\
+                 snmp-server location {{ snmp_location }}\n";
+        let f = scan_doc(t, true);
+        let values: Vec<&str> = f.iter().filter(|x| x.kind == Kind::SnmpInfo).map(|x| &t[x.range.clone()]).collect();
+        // The whole value, inside the quotes when it has them; the
+        // placeholder on the last line is left alone.
+        assert_eq!(values, vec!["123 Example Rd, Bldg 4, Room 2", "Jane Doe x1234", "Lab rack 7", "noc-desk"]);
+        let (out, _) = convert(t, &f, |x| x.kind == Kind::SnmpInfo);
+        assert!(out.starts_with("snmp-server location {{ snmp_location }}\nsnmp-server contact {{ snmp_contact }}\n"), "{out}");
+        assert!(out.contains("set snmp location \"{{ snmp_location }}\""), "{out}");
+        assert!(out.contains("contact \"{{ snmp_contact }}\";"), "{out}");
+        assert!(scan_doc(&out, true).is_empty(), "{out}");
+    }
+
+    #[test]
+    fn snmp_words_in_a_sentence_are_not_flagged() {
+        // In Markdown text, outside a code block.
+        assert!(scan_doc("The location \"Bldg 4\" is in the notes.\n", false).is_empty());
+    }
+
+    #[test]
+    fn note_as_config_comments() {
+        let t = "hostname EXAMPLE-SW01\n";
+        let out = with_comment_note(t, "! ").unwrap();
+        assert!(out.starts_with("! Scrubbed for publishing."), "{out}");
+        assert!(out.lines().take_while(|l| *l != "hostname EXAMPLE-SW01").all(|l| l.starts_with('!')), "{out}");
+        assert!(out.ends_with(t));
+        assert!(with_comment_note(&out, "! ").is_none()); // not twice
+        // The note itself isn't flagged by the check.
+        assert!(scan_doc(&out, true).is_empty(), "{out}");
     }
 }
