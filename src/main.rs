@@ -16,10 +16,12 @@ mod file_ops;
 mod find;
 mod format;
 mod highlight;
+mod jinja;
 mod md_style;
 mod outline;
 mod preview;
 mod publish;
+mod python;
 mod show;
 mod theme;
 

@@ -292,10 +292,10 @@ mod tests {
 
     #[test]
     fn code_blocks() {
-        let t = "```cisco\ninterface Gi0/1\n```\n```python\nprint(1)\n```\n";
+        let t = "```cisco\ninterface Gi0/1\n```\n```rust\nlet x = 1;\n```\n";
         assert_eq!(style_of(t, "interface"), Style::Config(highlight::Kind::Command));
         assert_eq!(style_of(t, "Gi0/1"), Style::Config(highlight::Kind::Interface));
-        assert_eq!(style_of(t, "print(1)\n"), Style::CodeBlock);
+        assert_eq!(style_of(t, "let x = 1;\n"), Style::CodeBlock); // a language we don't color
         assert_eq!(style_of(t, "```cisco\n"), Style::Fence);
     }
 

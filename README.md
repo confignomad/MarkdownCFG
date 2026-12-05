@@ -34,11 +34,12 @@ Ready-made builds come from GitHub, so you don't need Rust installed:
 The Windows `.exe` has the C runtime built in, so it starts on a PC with no
 Visual C++ Redistributable installed - the build checks that every time.
 
-## Features (v1.0.0)
+## Features (v1.1.0)
 
 - **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
   public IPv4 and IPv6 address and every password or secret (enable secret, username ...
-  secret, snmp-server community, key 7, Junos hashes, `password=...`, private keys), with
+  secret, snmp-server community, key 7, Junos hashes, `password=...` and in scripts
+  `password = "..."` / `api_token: ...`, private keys), with
   its line and a **Go to** button, and every BGP AS number that belongs to somebody.
   Secret values are never shown. Public IPv6 converts to `2001:db8::/32` (subnet and host
   kept, RFC 3849); public IPv4 to `192.0.2.x`, `198.51.100.x` and `203.0.113.x`, one per
@@ -68,9 +69,9 @@ Visual C++ Redistributable installed - the build checks that every time.
   file opens here instead of in the browser. Relative to the file you're in, so
   `sub/switch.md` works; `http`, `mailto` and `#heading` links still go where they did.
   A link to a file that isn't there says so in the status bar.
-- **The preview follows the editor:** scroll the editor and the preview keeps pace,
-  showing the same part of the document. Scroll the preview on its own and it stays
-  where you put it.
+- **The preview can follow the editor:** turn on View > Preview follows the editor
+  and the preview keeps pace as you scroll the editor, showing the same part of the
+  document. It's off by default, because each pane scrolls more smoothly on its own.
 - **Three layouts:** Editor only, Split (editor left, live preview right; drag the
   divider, each side keeps at least 25%), or Preview only. Switch with the
   Editor · Split · Preview buttons at the top right, the View menu, or Ctrl+1 / 2 / 3
@@ -99,7 +100,8 @@ Visual C++ Redistributable installed - the build checks that every time.
   Ctrl+Z undoes a toolbar change, Ctrl+Y redoes it.
 - **Config files open as configs:** a `.cisco-ios`, `.ios`, `.cisco`, `.cfg` or `.conf` file
   is shown line for line as a cisco block in both panes (`.junos` as junos, `.sh` / `.bash`
-  as bash, `.yml` / `.yaml` / `.json` as yaml / json, `.txt` / `.log` as plain text), instead
+  as bash, `.yml` / `.yaml` / `.json` as yaml / json, `.py` as python, `.j2` / `.jinja` as
+  Jinja templates, `.txt` / `.log` as plain text), instead
   of being read as Markdown - where its lines would run together, and a row of dashes would
   turn the text above it into a heading. `.md` and anything else open as Markdown.
 - **Terminal-style code blocks:** fenced blocks are drawn one tab in, on a near-black
@@ -107,8 +109,13 @@ Visual C++ Redistributable installed - the build checks that every time.
   preview, and in both the dark and light theme. Only the display is indented: the file
   stays standard Markdown that GitHub shows the same way.
   Coloured: ` ```cisco `, ` ```junos `, ` ```bash ` (`sh` / `shell`), ` ```show ` for
-  command output, and ` ```yaml ` (`yml`) and ` ```json ` for inventories, playbooks and
-  API responses. Any other language still gets the block, in plain text.
+  command output, ` ```yaml ` (`yml`) and ` ```json ` for inventories, playbooks and
+  API responses, ` ```python ` (`py`) for scripts - keywords, function names, strings
+  (a `"""docstring"""` over several lines too), comments, numbers, `@decorators` - and
+  ` ```jinja ` (`jinja2`, `j2`) for config templates: the Cisco config is colored as
+  usual and the Jinja tags on top of it, `{{ variables }}`, `{% for %}` / `{% if %}` and
+  `{# comments #}` (also over several lines). Any other language still gets the block,
+  in plain text.
 - **Right-click menu** in the editor: Cut, Copy, Paste, Select all, and for Markdown
   Bold, Italic, Strikethrough, Inline code, Link, Line break and Clear formatting, acting
   on the selection. Right-clicking keeps your selection (the text box alone would move
@@ -286,6 +293,8 @@ src/highlight.rs  the cisco/junos highlighter (+ tests)
 src/bash.rs       the bash highlighter (+ tests)
 src/show.rs       the ```show (command output) highlighter (+ tests)
 src/data.rs       the yaml / json highlighter (+ tests)
+src/python.rs     the python highlighter (+ tests)
+src/jinja.rs      the jinja highlighter: Cisco colors with the tags on top (+ tests)
 src/publish.rs    Tools > Publish check: addresses, AS numbers, hostnames,
                   domains, SNMP info, secrets; scrubbing and the note (+ tests)
 src/file_ops.rs   open/save, line endings, which files are configs, recent files (+ tests)
@@ -323,17 +332,13 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.9.1** | Fix: a toolbar button acts on what you selected again. Clicking Bold, a fence or **Table > From selection** took the keyboard from the editor and the selection went with it, so the action ran against an empty range - which is why turning pasted CSV rows into a table appeared to do nothing |
 | **v0.9.2** | Fix: the Linux download runs on older machines again. It was built on GitHub's newest Ubuntu and wanted glibc 2.43, so it would not start on Ubuntu 24.04 or anything before it; it is now built on 22.04 (glibc 2.35). The Windows `.exe` was never affected |
 | **v1.0.0** | First stable release. Config files (`.cisco-ios`, `.cfg`, `.conf`, `.junos`, `.sh`, `.yml`, `.json`, `.txt`) open as configs, line for line, instead of being read as Markdown. Publish check: hostnames and domains (everywhere they appear), SNMP location/contact and secrets are replaced with placeholders; **Scrub everything** and a "Scrubbed for publishing" note. Text size: the same in the editor and preview, adjustable (View > Text size, status bar). Right-click menu: Cut, Copy, Paste, Select all, formatting. **Break** button and Shift+Enter for line breaks every reader shows. Fixes: stray `^M` (`\r`) at line ends, a BOM hiding the first heading |
+| **v1.1.0** | ` ```python ` blocks (docstrings and triple-quoted strings across lines) and ` ```jinja ` templates (Cisco colors with the `{{ }}`, `{% %}` and `{# #}` tags on top); `.py` and `.j2` / `.jinja` files open as code, and a publish note in a template is a `{# #}` comment so it never ends up in a rendered config. The publish check also finds `password = "..."` and `api_token: ...` in code. The ` ``` ` list is A-Z, and the welcome page shows every block type. View > Preview follows the editor is now off by default, for smoother scrolling |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
 ### Planned
 
-**Next (v1.1)**
-
-- ` ```python ` blocks
-- ` ```jinja ` blocks (and `.j2` files opening as Jinja templates): `{{ variables }}`,
-  `{% for %}` / `{% if %}` tags and `{# comments #}` colored, with the Cisco config
-  around them colored as well
+**Next:** nothing scheduled yet - ideas welcome.
 
 **Not planned, but measured:** faster editing in a long file. Every keystroke
 lays the whole document out

@@ -87,18 +87,24 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
         .on_hover_text("Heading size");
 
         ui.menu_button("```", |ui| {
+            // The languages A-Z, then plain text (not a language) on its own.
             for (label, tag) in [
                 ("bash", "bash"),
                 ("cisco", "cisco"),
+                ("jinja (template)", "jinja"),
+                ("json", "json"),
                 ("junos", "junos"),
+                ("python", "python"),
                 ("show (command output)", "show"),
                 ("yaml", "yaml"),
-                ("json", "json"),
-                ("plain", ""),
             ] {
                 if ui.button(label).clicked() {
                     action = Some(Action::Fence(tag));
                 }
+            }
+            ui.separator();
+            if ui.button("plain").on_hover_text("A code block with no colors").clicked() {
+                action = Some(Action::Fence(""));
             }
         })
         .response

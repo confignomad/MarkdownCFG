@@ -136,8 +136,12 @@ keep it updated with each release.
   is not worth it. The rest is egui laying out every line; the fix would be to
   lay out only what's visible, which egui's TextEdit doesn't do. Monospace is
   ~15% cheaper than the proportional font (1.00s vs 1.17s).
-- Next (v1.1): ```python blocks, and ```jinja blocks / .j2 files (Jinja tags colored on
-  top of the Cisco config around them). HTML/PDF export is dropped for now (Ron's call).
+- v1.1.0 (released): ```python (src/python.rs, reads the whole block so """docstrings""" span
+  lines) and ```jinja / .j2 (src/jinja.rs: Cisco colors first, then the tags overlaid;
+  {# #} can span lines). .j2 notes are written as {# #} so they never render into a
+  config. The publish check also reads `password = "..."` / `password: ...` in code.
+  View > Preview follows the editor is now off by default (smoother scrolling; a saved
+  choice still wins). HTML/PDF export is dropped for now (Ron's call). Nothing scheduled after v1.1.
 - No colour/highlight feature: Markdown has no syntax for it, and egui_commonmark
   renders inline HTML as plain text (only block HTML gets render_html_fn), so
   <mark> would show its tags in our own preview. Tried and dropped, v0.9.

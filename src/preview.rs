@@ -677,8 +677,8 @@ mod tests {
     #[test]
     fn other_languages_are_plain_code_blocks() {
         // Still drawn as a terminal block, just without colors.
-        let doc = "```python\nprint(1)\n```\n";
-        assert_eq!(parts(doc), vec![Segment::Code { lang: None, tag: "python", body: "print(1)\n", indent: 0 }]);
+        let doc = "```rust\nlet x = 1;\n```\n";
+        assert_eq!(parts(doc), vec![Segment::Code { lang: None, tag: "rust", body: "let x = 1;\n", indent: 0 }]);
         let doc = "```\nshow version\n```\n";
         assert_eq!(parts(doc), vec![Segment::Code { lang: None, tag: "", body: "show version\n", indent: 0 }]);
     }

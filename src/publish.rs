@@ -500,12 +500,18 @@ pub fn note() -> String {
 /// The note as comment lines for a config file, e.g. "! " for Cisco or
 /// "# " for Junos, bash and YAML.
 pub fn note_as_comments(comment: &str) -> String {
-    let mut out = format!("{comment}{NOTE_TITLE} {}\n", NOTE_LINES[0]);
+    // A Jinja template gets {# ... #} comments: they never end up in the
+    // config the template renders.
+    let jinja = comment.starts_with("{#");
+    let close = if jinja { " #}" } else { "" };
+    let mut out = format!("{comment}{NOTE_TITLE} {}{close}\n", NOTE_LINES[0]);
     for line in &NOTE_LINES[1..] {
-        out.push_str(&format!("{comment}{line}\n"));
+        out.push_str(&format!("{comment}{line}{close}\n"));
     }
-    out.push_str(comment.trim_end()); // a bare "!" / "#" line to close it off
-    out.push('\n');
+    if !jinja {
+        out.push_str(comment.trim_end()); // a bare "!" / "#" line to close it off
+        out.push('\n');
+    }
     out
 }
 
@@ -653,14 +659,29 @@ fn secrets(line: &str, line_start: usize, line_no: usize, in_code: bool, found: 
     for (i, (pos, word)) in words.iter().enumerate() {
         let w = lw[i].trim_matches('"');
 
-        // password=abc / token: "abc"
+        // password=abc / token: "abc" / db_password="abc"
         if let Some((k, v)) = word.split_once(['=', ':'])
-            && KV_WORDS.contains(&k.trim_matches('"').to_ascii_lowercase().as_str())
+            && is_secret_name(k)
         {
-            let v_trim = v.trim_matches(['"', '\'', ';', ',']);
-            if !v_trim.is_empty() && is_secret_value(v_trim) {
-                let at = pos + k.len() + 1 + v.find(v_trim).unwrap_or(0);
-                push(at..at + v_trim.len(), k.to_string());
+            if v.is_empty() {
+                // YAML `password: abc` - the value is the next word. Only in
+                // code: in a sentence, "Password: required" isn't a secret.
+                if in_code && let Some((vpos, value)) = words.get(i + 1) {
+                    push_value(&mut push, *vpos, value, k);
+                }
+            } else {
+                push_value(&mut push, pos + k.len() + 1, v, k);
+            }
+            continue;
+        }
+        // Python / config with spaces: password = "abc", api_key : abc (in code only)
+        if in_code
+            && is_secret_name(word)
+            && let Some(sign) = lw.get(i + 1)
+            && (sign == "=" || sign == ":")
+        {
+            if let Some((vpos, value)) = words.get(i + 2) {
+                push_value(&mut push, *vpos, value, word);
             }
             continue;
         }
@@ -700,6 +721,29 @@ fn secrets(line: &str, line_start: usize, line_no: usize, in_code: bool, found: 
             }
         }
     }
+}
+
+/// A name that holds a secret in a script or settings file: password,
+/// token, api_key ... or one ending in it, like db_password / AUTH_TOKEN.
+fn is_secret_name(name: &str) -> bool {
+    let n = name.trim_matches(['"', '\'']).to_ascii_lowercase();
+    KV_WORDS.contains(&n.as_str())
+        || ["_password", "_passwd", "_secret", "_token", "_api_key", "_apikey"].iter().any(|s| n.ends_with(s))
+}
+
+/// Flag `raw` (the text after `=` or `:`, starting at byte `at` of the
+/// line) as a secret, unless it's code that *gets* one - `getpass()`,
+/// `os.environ["X"]`, `args.password` - or a placeholder.
+fn push_value(push: &mut impl FnMut(Range<usize>, String), at: usize, raw: &str, name: &str) {
+    let v = raw.trim_end_matches([';', ',']).trim_matches(['"', '\'']);
+    let quoted = raw.starts_with(['"', '\'']);
+    let code = v.contains(['(', '[']) // a call or a lookup
+        || (!quoted && v.contains('.') && v.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')); // args.password
+    if v.is_empty() || code || !is_secret_value(v) {
+        return;
+    }
+    let start = at + raw.find(v).unwrap_or(0);
+    push(start..start + v.len(), name.trim_matches(['"', '\'']).to_string());
 }
 
 /// The words of a line with their byte positions.
@@ -978,6 +1022,39 @@ mod tests {
         assert!(f.iter().all(|(k, _)| *k == Kind::Secret));
         // The list never shows the value itself.
         assert!(scan(&t).iter().all(|f| !f.label.contains("MyC0mmunity")));
+    }
+
+    #[test]
+    fn secrets_in_python_and_yaml() {
+        // Values built at run time: nothing credential-like in this file.
+        let (p, t) = ("password", "token");
+        let value = ["Lab", "Only", "42"].concat();
+        let code = format!(
+            "{p} = \"{value}\"\n\
+             db_{p}='{value}'\n\
+             API_{t} = {value}\n\
+             {p}: {value}\n\
+             {p} = getpass()\n\
+             {p} = args.{p}\n\
+             {p} = os.environ[\"PW\"]\n\
+             {p} = \"{{{{ {p} }}}}\"\n"
+        );
+        let found: Vec<(usize, String)> =
+            scan_doc(&code, true).into_iter().map(|f| (f.line, code[f.range].to_string())).collect();
+        // The first four lines hold the secret; the rest read one or are placeholders.
+        let lines: Vec<usize> = found.iter().map(|(l, _)| *l).collect();
+        assert_eq!(lines, vec![1, 2, 3, 4], "{found:?}");
+        assert!(found.iter().all(|(_, v)| *v == value), "{found:?}");
+        // Replaced with the placeholder, quotes kept.
+        let (out, _) = convert(&code, &scan_doc(&code, true), |_| true);
+        assert!(out.starts_with(&format!("{p} = \"{{{{ secret }}}}\"\n")), "{out}");
+    }
+
+    #[test]
+    fn password_in_a_sentence_is_not_a_secret() {
+        // Outside a code block in a Markdown document.
+        assert!(scan_doc("Password: required for the lab login\n", false).is_empty());
+        assert!(scan_doc("The password = whatever the NOC gave you\n", false).is_empty());
     }
 
     #[test]

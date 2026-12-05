@@ -41,6 +41,8 @@ pub enum Lang {
     Show, // command output (```show or ```output)
     Yaml, // inventories, playbooks, API output
     Json,
+    Python, // scripts: Netmiko, NAPALM, parsers
+    Jinja,  // config templates: Cisco config with {{ }} / {% %} tags
 }
 
 impl Lang {
@@ -53,6 +55,8 @@ impl Lang {
             Lang::Show => "show",
             Lang::Yaml => "yaml",
             Lang::Json => "json",
+            Lang::Python => "python",
+            Lang::Jinja => "jinja",
         }
     }
 
@@ -69,6 +73,8 @@ impl Lang {
             "show" | "output" => Some(Lang::Show),
             "yaml" | "yml" => Some(Lang::Yaml),
             "json" => Some(Lang::Json),
+            "python" | "py" | "python3" => Some(Lang::Python),
+            "jinja" | "jinja2" | "j2" => Some(Lang::Jinja),
             _ => None,
         }
     }
@@ -103,6 +109,13 @@ const INTERFACE_PREFIXES: &[&str] = &[
 /// `&str` is a borrowed piece of text: we only read it, we don't own it.
 /// `Vec<...>` is a growable list (like a Python list).
 pub fn highlight(code: &str, lang: Lang) -> Vec<(String, Kind)> {
+    // These two read the whole block at once (a Python docstring or a Jinja
+    // {# comment #} can run over several lines), not line by line.
+    match lang {
+        Lang::Python => return crate::python::highlight(code),
+        Lang::Jinja => return crate::jinja::highlight(code),
+        _ => {}
+    }
     let mut out = Vec::new();
 
     // split_inclusive keeps the '\n' on each line, so nothing gets lost.
@@ -148,6 +161,8 @@ fn is_comment(line: &str, lang: Lang) -> bool {
         // These two never reach here: highlight() hands their lines
         // straight to data.rs, which finds their comments itself.
         Lang::Yaml | Lang::Json => false,
+        // Never reach here either: highlight() hands them to their own files.
+        Lang::Python | Lang::Jinja => false,
     }
 }
 
@@ -375,6 +390,8 @@ mod tests {
         assert_eq!(Lang::from_tag("Cisco"), Some(Lang::Cisco));
         assert_eq!(Lang::from_tag("junos"), Some(Lang::Junos));
         assert_eq!(Lang::from_tag("sh"), Some(Lang::Bash));
-        assert_eq!(Lang::from_tag("python"), None);
+        assert_eq!(Lang::from_tag("rust"), None); // a language we don't color
+        assert_eq!(Lang::from_tag("py"), Some(Lang::Python));
+        assert_eq!(Lang::from_tag("j2"), Some(Lang::Jinja));
     }
 }

@@ -75,7 +75,8 @@ pub struct MdReader {
     /// toolbar button knows what you had picked out.
     last_selection: Option<egui::text_selection::CCursorRange>,
     /// View > Preview follows the editor. Off leaves the two panes to be
-    /// scrolled on their own.
+    /// scrolled on their own. Off by default (v1.1): scrolling is smoother
+    /// without it. Your choice is saved.
     sync_scroll: bool,
     /// Where each piece of the document ended up in the preview last frame.
     preview_state: preview::PreviewState,
@@ -150,7 +151,7 @@ impl MdReader {
             editor_top: 0,
             follow_preview: false,
             last_selection: None,
-            sync_scroll: cc.storage.and_then(|s| eframe::get_value(s, "sync_scroll")).unwrap_or(true),
+            sync_scroll: cc.storage.and_then(|s| eframe::get_value(s, "sync_scroll")).unwrap_or(false),
             preview_state: preview::PreviewState::default(),
             last_title: String::new(),
             refocus: 0,
@@ -746,6 +747,7 @@ impl MdReader {
             file_ops::DocKind::Markdown => Some(None),
             file_ops::DocKind::Code(Some(Lang::Json)) => None,
             file_ops::DocKind::Code(Some(Lang::Cisco)) => Some(Some("! ")),
+            file_ops::DocKind::Code(Some(Lang::Jinja)) => Some(Some("{# ")), // stays out of the rendered config
             file_ops::DocKind::Code(_) => Some(Some("# ")), // junos, bash, yaml, plain text
         }
     }

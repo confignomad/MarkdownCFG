@@ -149,6 +149,8 @@ pub fn doc_kind(path: &Path) -> DocKind {
         "sh" | "bash" => DocKind::Code(Some(Lang::Bash)),
         "yml" | "yaml" => DocKind::Code(Some(Lang::Yaml)),
         "json" => DocKind::Code(Some(Lang::Json)),
+        "py" => DocKind::Code(Some(Lang::Python)),
+        "j2" | "jinja" | "jinja2" => DocKind::Code(Some(Lang::Jinja)),
         "txt" | "log" => DocKind::Code(None),
         _ => DocKind::Markdown, // .md, .markdown, no extension, anything else
     }
