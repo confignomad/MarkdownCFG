@@ -9,14 +9,23 @@ use std::path::{Path, PathBuf};
 /// Show the Open dialog. None if the user pressed Cancel.
 pub fn pick_open() -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("Markdown", &["md", "markdown", "txt"])
+        .add_filter("Markdown", &["md", "markdown"])
+        // These open as a new Markdown note (the file itself isn't changed).
+        .add_filter(
+            "Configs, scripts and text",
+            &["txt", "log", "cfg", "conf", "cisco-ios", "ios", "cisco", "junos", "sh", "bash", "yml", "yaml", "json", "py", "j2", "jinja"],
+        )
         .add_filter("All files", &["*"])
         .pick_file()
 }
 
-/// Show the Save As dialog. None if the user pressed Cancel.
-pub fn pick_save(current: Option<&Path>) -> Option<PathBuf> {
+/// Show the Save As dialog, starting at `current` (folder and name).
+/// `title` replaces the dialog's own title. None if the user pressed Cancel.
+pub fn pick_save(current: Option<&Path>, title: Option<&str>) -> Option<PathBuf> {
     let mut dialog = rfd::FileDialog::new().add_filter("Markdown", &["md"]);
+    if let Some(title) = title {
+        dialog = dialog.set_title(title);
+    }
     if let Some(path) = current {
         if let Some(dir) = path.parent() {
             dialog = dialog.set_directory(dir);
@@ -127,33 +136,112 @@ pub fn normalize_newlines(text: String) -> String {
     out
 }
 
-/// What kind of document is open, judged by the file's extension.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum DocKind {
-    /// A Markdown document (.md, and anything we don't recognize).
-    Markdown,
-    /// A config or script file shown as one terminal block, colored as this
-    /// language - or plain text (None) for .txt / .log. Markdown rules
-    /// (lines joining into paragraphs, "---" making headings) don't apply.
-    Code(Option<crate::highlight::Lang>),
+/// Is this a Markdown file? Only these are ever written to: everything
+/// else opens as a new Markdown note and is saved as a separate .md.
+pub fn is_markdown(path: &Path) -> bool {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd")
 }
 
-/// The kind of document for a file: Cisco configs and scripts are shown as
-/// they are, not read as Markdown.
-pub fn doc_kind(path: &Path) -> DocKind {
+/// Where the note made from a non-Markdown file is saved: next to it,
+/// same name, .md (`switch.cfg` -> `switch.md`, `README` -> `README.md`).
+pub fn note_path(source: &Path) -> PathBuf {
+    source.with_extension("md")
+}
+
+/// A non-Markdown file as a Markdown note: a config or script goes in one
+/// code block tagged with its language (so it still reads line for line,
+/// with its colors), ready for notes above and below. Prose (a plain .txt
+/// of notes) and text that already is Markdown come in as they are.
+pub fn as_note(path: &Path, text: &str) -> String {
+    match fence_tag(path, text) {
+        // A blank first line: room above the block to click and type.
+        Some(tag) => format!("\n{}", crate::format::fence_whole(text, tag)),
+        None => text.to_string(),
+    }
+}
+
+/// The tag for the code block a file goes in: "cisco", "junos" ... or ""
+/// for a plain block. None: not code, take the text as it is.
+///
+/// Most extensions say what the file is. A .txt (or a file with no
+/// extension) could be anything, so the text decides; a .log or any other
+/// extension we don't know is at least kept line for line, in a plain block.
+pub fn fence_tag(path: &Path, text: &str) -> Option<&'static str> {
     use crate::highlight::Lang;
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    match ext.as_str() {
-        "cisco-ios" | "ios" | "cisco" | "cfg" | "conf" => DocKind::Code(Some(Lang::Cisco)),
-        "junos" => DocKind::Code(Some(Lang::Junos)),
-        "sh" | "bash" => DocKind::Code(Some(Lang::Bash)),
-        "yml" | "yaml" => DocKind::Code(Some(Lang::Yaml)),
-        "json" => DocKind::Code(Some(Lang::Json)),
-        "py" => DocKind::Code(Some(Lang::Python)),
-        "j2" | "jinja" | "jinja2" => DocKind::Code(Some(Lang::Jinja)),
-        "txt" | "log" => DocKind::Code(None),
-        _ => DocKind::Markdown, // .md, .markdown, no extension, anything else
+    let lang = match ext.as_str() {
+        "cisco-ios" | "ios" | "cisco" | "cfg" | "conf" => Lang::Cisco,
+        "junos" => Lang::Junos,
+        "sh" | "bash" => Lang::Bash,
+        "yml" | "yaml" => Lang::Yaml,
+        "json" => Lang::Json,
+        "py" => Lang::Python,
+        "j2" | "jinja" | "jinja2" => Lang::Jinja,
+        _ => {
+            return match sniff(text) {
+                Sniff::Lang(lang) => Some(lang.label()),
+                Sniff::Markdown => None,
+                Sniff::Prose if ext.is_empty() || ext == "txt" => None,
+                Sniff::Prose => Some(""), // .log, .ini ...: keep its lines
+            };
+        }
+    };
+    Some(lang.label())
+}
+
+/// What `sniff` makes of a file's text.
+#[derive(Debug, PartialEq)]
+pub enum Sniff {
+    /// Already Markdown (it starts with a code fence or a heading).
+    Markdown,
+    /// A config or command output in this language.
+    Lang(crate::highlight::Lang),
+    /// Anything else.
+    Prose,
+}
+
+/// Guess what a file holds from its first lines:
+/// - a ``` fence or a "# Heading" first: Markdown
+/// - a device prompt running a command ("R1#show ..."): show output
+/// - mostly "set ..." lines: a Junos config
+/// - config lines like hostname, interface, line con, "!": a Cisco config
+///
+/// A wrong guess is just a tag to change in the editor.
+pub fn sniff(text: &str) -> Sniff {
+    use crate::highlight::Lang;
+    let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).take(300).collect();
+    let Some(first) = lines.first() else {
+        return Sniff::Prose; // empty file
+    };
+    if first.starts_with("```") || first.starts_with("~~~") || first.starts_with("# ") {
+        return Sniff::Markdown;
     }
+    // "R1#show ip int brief", "admin@edge> show route": a prompt, then a command.
+    let prompt = |line: &str| {
+        line.split_once(['#', '>']).is_some_and(|(name, command)| {
+            !name.is_empty() && !name.contains(char::is_whitespace) && command.trim_start().starts_with("sh")
+        })
+    };
+    if lines.iter().take(5).any(|l| prompt(l)) {
+        return Sniff::Lang(Lang::Show);
+    }
+    let set_lines = lines.iter().filter(|l| l.starts_with("set ")).count();
+    if set_lines >= 3 && set_lines * 2 >= lines.len() {
+        return Sniff::Lang(Lang::Junos);
+    }
+    const CISCO: [&str; 14] = [
+        "hostname ", "interface ", "line con", "line vty", "line aux", "router ", "ip route ",
+        "service ", "version ", "snmp-server ", "logging ", "vlan ", "ntp server ", "spanning-tree ",
+    ];
+    let cisco_lines = lines
+        .iter()
+        .filter(|l| **l == "!" || **l == "end" || CISCO.iter().any(|word| l.starts_with(word)))
+        .count();
+    if cisco_lines >= 3 {
+        return Sniff::Lang(Lang::Cisco);
+    }
+    Sniff::Prose
 }
 
 /// How many files File > Open Recent remembers.
@@ -387,18 +475,31 @@ mod tests {
     }
 
     #[test]
-    fn kinds_of_document() {
-        use crate::highlight::Lang;
-        let kind = |name: &str| doc_kind(Path::new(name));
-        assert_eq!(kind("CORE-SW1.cisco-ios"), DocKind::Code(Some(Lang::Cisco)));
-        assert_eq!(kind("edge.CFG"), DocKind::Code(Some(Lang::Cisco))); // any case
-        assert_eq!(kind("r2.junos"), DocKind::Code(Some(Lang::Junos)));
-        assert_eq!(kind("backup.sh"), DocKind::Code(Some(Lang::Bash)));
-        assert_eq!(kind("hosts.yml"), DocKind::Code(Some(Lang::Yaml)));
-        assert_eq!(kind("api.json"), DocKind::Code(Some(Lang::Json)));
-        assert_eq!(kind("show-run.txt"), DocKind::Code(None));
-        assert_eq!(kind("notes.md"), DocKind::Markdown);
-        assert_eq!(kind("README"), DocKind::Markdown);
+    fn configs_become_notes_in_a_tagged_block() {
+        let tag = |name: &str, text: &str| fence_tag(Path::new(name), text);
+        assert_eq!(tag("CORE-SW1.cisco-ios", ""), Some("cisco"));
+        assert_eq!(tag("edge.CFG", ""), Some("cisco")); // any case
+        assert_eq!(tag("r2.junos", ""), Some("junos"));
+        assert_eq!(tag("backup.sh", ""), Some("bash"));
+        assert_eq!(tag("hosts.yml", ""), Some("yaml"));
+        assert_eq!(tag("api.json", ""), Some("json"));
+        assert_eq!(tag("site.j2", ""), Some("jinja"));
+        // .txt: the text decides.
+        let cisco = "!\nservice timestamps log datetime msec\n!\nhostname %h\n!\nline con 0\n no login\n!\nend\n";
+        assert_eq!(tag("base.txt", cisco), Some("cisco"));
+        let junos = "set system host-name EDGE-R2\nset interfaces ge-0/0/0 unit 0\nset routing-options static\n";
+        assert_eq!(tag("r2.txt", junos), Some("junos"));
+        assert_eq!(tag("int.txt", "CORE-SW1#show ip interface brief\nInterface  Status\n"), Some("show"));
+        assert_eq!(tag("notes.txt", "Shopping list\nmilk\n"), None); // prose: as it is
+        assert_eq!(tag("notes.txt", "# Title\n\ntext\n"), None); // already Markdown
+        assert_eq!(tag("README", "Read me\n"), None);
+        assert_eq!(tag("boot.log", "Booting...\nDone\n"), Some("")); // plain block
+        // The whole note, and where it's saved.
+        assert_eq!(as_note(Path::new("r1.cfg"), "hostname R1\n"), "\n```cisco\nhostname R1\n```\n");
+        assert_eq!(note_path(Path::new("dir/switch.cfg")), Path::new("dir/switch.md"));
+        assert_eq!(note_path(Path::new("README")), Path::new("README.md"));
+        assert!(is_markdown(Path::new("a.MD")) && is_markdown(Path::new("b.markdown")));
+        assert!(!is_markdown(Path::new("a.txt")) && !is_markdown(Path::new("README")));
     }
 
     #[test]

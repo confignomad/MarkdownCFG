@@ -167,8 +167,16 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// Where theme.toml lives: in the same folder as the program.
+    /// Where theme.toml lives: in your own settings folder, next to the
+    /// app's other settings (Windows: %APPDATA%\MarkdownCFG\data). Never
+    /// next to the program, so the app works from a folder you can't write
+    /// to (Program Files, a read-only share).
     pub fn path() -> Option<PathBuf> {
+        Some(eframe::storage_dir(crate::APP_ID)?.join("theme.toml"))
+    }
+
+    /// Where theme.toml was kept up to v1.1: next to the program.
+    fn old_path() -> Option<PathBuf> {
         // `?` means: if this step fails, stop and return None right away.
         let exe = std::env::current_exe().ok()?;
         Some(exe.parent()?.join("theme.toml"))
@@ -176,20 +184,24 @@ impl Theme {
 
     /// Load theme.toml. Returns the theme plus a message for the status bar.
     /// Never fails: on any problem we fall back to the default colors.
+    ///
+    /// No file is made here: the built-in colors are used until you save
+    /// some in View > Colors (or open Edit theme.toml).
     pub fn load() -> (Theme, String) {
         let Some(path) = Theme::path() else {
             return (Theme::default(), "Using default colors".into());
         };
 
         if !path.exists() {
-            let theme = Theme::default();
-            // Write a starter file. If that fails (read-only folder),
-            // just carry on with the defaults.
-            let msg = match std::fs::write(&path, starter_file()) {
-                Ok(()) => "Created theme.toml (your colors file)".to_string(),
-                Err(_) => "Using default colors".into(),
-            };
-            return (theme, msg);
+            // A colors file from an older version, next to the program:
+            // copy it over once. The old one is left where it is.
+            let copied = Theme::old_path().filter(|old| old.exists()).is_some_and(|old| {
+                path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                    && std::fs::copy(&old, &path).is_ok()
+            });
+            if !copied {
+                return (Theme::default(), "Using default colors".into());
+            }
         }
 
         match std::fs::read_to_string(&path) {
@@ -219,7 +231,10 @@ impl Theme {
     /// Write the code colors to theme.toml (used by the Colors window).
     /// Only the color lines change: your comments and word colors stay.
     pub fn save_colors(&self) -> Result<(), String> {
-        let path = Theme::path().ok_or("Couldn't find the program folder")?;
+        let path = Theme::path().ok_or("Couldn't find your settings folder")?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+        }
         let mut text = std::fs::read_to_string(&path).unwrap_or_else(|_| starter_file());
         for (name, hex) in self.code.fields() {
             text = set_key(&text, "code", name, &format!("\"{hex}\""));

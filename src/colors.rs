@@ -30,6 +30,7 @@ pub enum ColorsAction {
     Save,     // write the colors to theme.toml
     Cancel,   // the old colors were put back: redraw
     EditFile, // open theme.toml in the editor (unsaved picks are put back first)
+    OpenFolder, // show the folder theme.toml is in (Explorer / file manager)
 }
 
 #[derive(Default)]
@@ -60,6 +61,15 @@ impl ColorsWindow {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.weak("Code block colors (the same in the dark and light theme).");
+                // Where Save puts them, so the file can be found.
+                if let Some(path) = crate::theme::Theme::path() {
+                    ui.horizontal(|ui| {
+                        ui.weak(format!("Saved in {}", path.display()));
+                        if ui.small_button("Open folder").on_hover_text("Show the folder theme.toml is in").clicked() {
+                            action = Some(ColorsAction::OpenFolder);
+                        }
+                    });
+                }
                 ui.separator();
 
                 let colors = &mut theme.code;

@@ -8,7 +8,7 @@
 use crate::colors::{ColorsAction, ColorsWindow};
 use crate::find::{self, FindAction, FindBar};
 use crate::publish::{self, PublishAction, PublishWindow};
-use crate::{about, editor, editor::Action, file_ops, outline, preview, theme::Theme};
+use crate::{about, editor, editor::Action, file_ops, outline, preview, spell, theme::Theme};
 use eframe::egui::{self, ThemePreference};
 use egui_commonmark::CommonMarkCache;
 use std::ops::Range;
@@ -38,7 +38,10 @@ pub struct MdReader {
     path: Option<PathBuf>,     // the file it came from (None = not saved yet)
     dirty: bool,               // unsaved changes?
     crlf: bool,                // file had Windows \r\n line endings (kept on save)
-    kind: file_ops::DocKind,   // Markdown, or a config file shown as it is (by extension)
+    /// A config, script or text file opened as a new Markdown note: the
+    /// file it came from. It is never written to; the note is saved as a
+    /// separate .md (`path` stays None until it is).
+    source: Option<PathBuf>,
     theme: Theme,              // highlight colors from theme.toml
     theme_pref: ThemePreference, // View > Theme: Dark, Light or Follow system
     layout: Layout,            // Editor only, Split, or Preview only
@@ -53,6 +56,9 @@ pub struct MdReader {
     mono: bool,                // View > Monospace editor font
     text_size: f32,            // View > Text size: editor and preview, in points
     outline: bool,             // View > Outline panel (headings on the left)
+    doc_map: bool,             // View > Document map (zoomed-out strip, editor's right edge)
+    spell_on: bool,            // View > Spell check
+    spell: spell::Spell,       // the checker, with your added words
     recent: Vec<PathBuf>,      // File > Open Recent, newest first
     // Undo for toolbar edits: (text before, text after) for each edit.
     // egui's own undo handles typing; this handles button changes
@@ -90,6 +96,11 @@ impl MdReader {
         // Teach egui how to load images (png/jpeg/gif from disk).
         egui_extras::install_image_loaders(&cc.egui_ctx);
 
+        // Load the spelling dictionary on another thread, so the window
+        // doesn't wait for it; redraw once it's in to show the underlines.
+        let ctx = cc.egui_ctx.clone();
+        spell::load_in_background(move || ctx.request_repaint());
+
         // Solid scroll bars that take their own space, instead of egui's
         // default thin ones that float over the text and fade out.
         // (all_styles_mut: for both the dark and the light theme.)
@@ -119,7 +130,7 @@ impl MdReader {
             path: None,
             dirty: false,
             crlf: false,
-            kind: file_ops::DocKind::Markdown,
+            source: None,
             theme,
             theme_pref,
             layout: cc
@@ -140,6 +151,9 @@ impl MdReader {
                 .and_then(|s| eframe::get_value::<f32>(s, "text_size"))
                 .map_or(editor::DEFAULT_TEXT_SIZE, |size| size.clamp(*editor::TEXT_SIZES.start(), *editor::TEXT_SIZES.end())),
             outline: cc.storage.and_then(|s| eframe::get_value(s, "outline")).unwrap_or(false),
+            doc_map: cc.storage.and_then(|s| eframe::get_value(s, "doc_map")).unwrap_or(true),
+            spell_on: cc.storage.and_then(|s| eframe::get_value(s, "spell_check")).unwrap_or(true),
+            spell: spell::Spell::new(cc.storage.and_then(|s| eframe::get_value(s, "spell_words")).unwrap_or_default()),
             recent: cc.storage.and_then(|s| eframe::get_value(s, "recent")).unwrap_or_default(),
             format_undo: Vec::new(),
             format_redo: Vec::new(),
@@ -196,7 +210,7 @@ impl MdReader {
         self.text.clear();
         self.path = None;
         self.crlf = false; // new files use plain \n (every editor reads it)
-        self.kind = file_ops::DocKind::Markdown;
+        self.source = None;
         self.dirty = false;
         self.status = "New file".into();
         self.format_undo.clear();
@@ -209,14 +223,27 @@ impl MdReader {
         match file_ops::read(&path) {
             // `(text, crlf)` unpacks the pair read() returns.
             Ok((text, crlf)) => {
-                self.text = text;
                 self.crlf = crlf;
-                // A .cisco-ios / .cfg / .sh ... file is shown as a config,
-                // not read as Markdown.
-                self.kind = file_ops::doc_kind(&path);
-                self.status = format!("Opened {}", file_ops::name(&path));
                 self.remember(&path);
-                self.path = Some(path);
+                // A Markdown file (or the colors file) is edited as it is.
+                // Anything else - a .cfg, .txt, .sh ... - becomes a new
+                // Markdown note, the config in a code block tagged with its
+                // language; the file itself is never written to.
+                if file_ops::is_markdown(&path) || self.is_theme(&path) {
+                    self.text = text;
+                    self.status = format!("Opened {}", file_ops::name(&path));
+                    self.source = None;
+                    self.path = Some(path);
+                } else {
+                    self.text = file_ops::as_note(&path, &text);
+                    self.status = format!(
+                        "Opened {} as a new Markdown note - saving makes {}, the original is not changed",
+                        file_ops::name(&path),
+                        file_ops::name(&file_ops::note_path(&path))
+                    );
+                    self.source = Some(path);
+                    self.path = None;
+                }
                 self.dirty = false;
                 self.format_undo.clear();
                 self.format_redo.clear();
@@ -242,7 +269,7 @@ impl MdReader {
     /// out of the list and open the file instead. Everything else - http,
     /// mailto, a heading anchor - is left in, so it still works as before.
     fn follow_links(&mut self, ctx: &egui::Context) {
-        let doc = self.path.clone();
+        let doc = self.doc_path();
         let mut open = None;
         let mut unsaved = false;
         ctx.output_mut(|out| {
@@ -277,10 +304,21 @@ impl MdReader {
         }
     }
 
+    /// Is this the colors file (theme.toml)? It's the one non-Markdown file
+    /// edited and saved as it is.
+    fn is_theme(&self, path: &Path) -> bool {
+        Theme::path().is_some_and(|t| file_ops::same_path(&t, path))
+    }
+
+    /// Where the document lives, for relative links and images: the saved
+    /// .md, or the file a note was made from (it will be saved next to it).
+    fn doc_path(&self) -> Option<PathBuf> {
+        self.path.clone().or_else(|| self.source.clone())
+    }
+
     /// Add a file to File > Open Recent (but not the colors file).
     fn remember(&mut self, path: &Path) {
-        let is_theme = Theme::path().is_some_and(|t| file_ops::same_path(&t, path));
-        if !is_theme {
+        if !self.is_theme(path) {
             file_ops::add_recent(&mut self.recent, path);
         }
     }
@@ -308,12 +346,31 @@ impl MdReader {
     }
 
     fn save_as(&mut self) {
-        if let Some(path) = file_ops::pick_save(self.path.as_deref()) {
+        // A note made from a config: offer <name>.md next to it, and say
+        // plainly that the config itself stays as it is.
+        let (start, title) = match (&self.path, &self.source) {
+            (None, Some(source)) => (
+                Some(file_ops::note_path(source)),
+                Some(format!("Save as Markdown - {} is not changed", file_ops::name(source))),
+            ),
+            (path, _) => (path.clone(), None),
+        };
+        if let Some(path) = file_ops::pick_save(start.as_deref(), title.as_deref()) {
             self.save_to(path);
         }
     }
 
     fn save_to(&mut self, path: PathBuf) {
+        // Only Markdown is written: a config is never overwritten with a
+        // note. (A name typed without an extension gets .md.)
+        let path = if path.extension().is_none() { path.with_extension("md") } else { path };
+        if !file_ops::is_markdown(&path) && !self.is_theme(&path) {
+            self.status = format!(
+                "Not saved: Markdown CFG only saves .md files - {} would be overwritten. Pick a name ending in .md",
+                file_ops::name(&path)
+            );
+            return;
+        }
         match file_ops::write(&path, &self.text, self.crlf) {
             Ok(()) => {
                 self.status = format!("Saved {}", file_ops::name(&path));
@@ -323,8 +380,9 @@ impl MdReader {
                     self.status = "Saved theme.toml - colors applied".into();
                 }
                 self.remember(&path);
-                // Save As under a new extension can change how it's shown.
-                self.kind = file_ops::doc_kind(&path);
+                if let Some(source) = self.source.take() {
+                    self.status = format!("Saved {} - {} was not changed", file_ops::name(&path), file_ops::name(&source));
+                }
                 self.path = Some(path);
                 self.dirty = false;
             }
@@ -341,9 +399,34 @@ impl MdReader {
     }
 
     fn edit_colors(&mut self) {
-        match Theme::path() {
-            Some(path) if path.exists() => self.request(Pending::OpenPath(path)),
-            _ => self.status = "theme.toml not found next to MarkdownCFG".into(),
+        let Some(path) = Theme::path() else {
+            self.status = "Couldn't find your settings folder".into();
+            return;
+        };
+        // No colors saved yet: write the file first (the current colors,
+        // with the comments that explain each one), so there's something
+        // to edit.
+        if !path.exists()
+            && let Err(e) = self.theme.save_colors()
+        {
+            self.status = e;
+            return;
+        }
+        self.request(Pending::OpenPath(path));
+    }
+
+    /// Show the folder theme.toml is in, in Explorer (or the Linux file manager).
+    fn open_theme_folder(&mut self) {
+        let Some(dir) = Theme::path().and_then(|p| p.parent().map(Path::to_path_buf)) else {
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.status = format!("Couldn't make {}: {e}", dir.display());
+            return;
+        }
+        let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+        if let Err(e) = std::process::Command::new(opener).arg(&dir).spawn() {
+            self.status = format!("Couldn't open {}: {e}", dir.display());
         }
     }
 
@@ -353,6 +436,7 @@ impl MdReader {
         match action {
             ColorsAction::Changed | ColorsAction::Cancel => {}
             ColorsAction::EditFile => self.edit_colors(),
+            ColorsAction::OpenFolder => self.open_theme_folder(),
             ColorsAction::Save => match self.theme.save_colors() {
                 Ok(()) => {
                     self.status = "Colors saved to theme.toml".into();
@@ -380,10 +464,10 @@ impl MdReader {
         // Image: ask which file first, then insert it like any other edit.
         let action = match action {
             Action::PickImage => {
-                let Some(image) = file_ops::pick_image(self.path.as_deref()) else {
+                let Some(image) = file_ops::pick_image(self.doc_path().as_deref()) else {
                     return; // cancelled
                 };
-                Action::Image(file_ops::image_link(&image, self.path.as_deref()))
+                Action::Image(file_ops::image_link(&image, self.doc_path().as_deref()))
             }
             other => other,
         };
@@ -554,6 +638,11 @@ impl MdReader {
             return "Welcome - Markdown CFG".into();
         }
         let star = if self.dirty { " *" } else { "" };
+        // A note from a config, not saved yet: what it is and where it goes.
+        if let (None, Some(source)) = (&self.path, &self.source) {
+            let note = file_ops::note_path(source);
+            return format!("{} \u{2192} {} (not saved){star} - Markdown CFG", file_ops::name(source), file_ops::name(&note));
+        }
         format!("{}{star} - Markdown CFG", self.file_name())
     }
 
@@ -738,29 +827,10 @@ impl MdReader {
         }
     }
 
-    /// How the "scrubbed" note is written for this document: a Note box in
-    /// Markdown (None), comment lines starting with this in a config file,
-    /// or not at all for JSON, which has no comments.
-    fn note_style(&self) -> Option<Option<&'static str>> {
-        use crate::highlight::Lang;
-        match self.kind {
-            file_ops::DocKind::Markdown => Some(None),
-            file_ops::DocKind::Code(Some(Lang::Json)) => None,
-            file_ops::DocKind::Code(Some(Lang::Cisco)) => Some(Some("! ")),
-            file_ops::DocKind::Code(Some(Lang::Jinja)) => Some(Some("{# ")), // stays out of the rendered config
-            file_ops::DocKind::Code(_) => Some(Some("# ")), // junos, bash, yaml, plain text
-        }
-    }
-
     /// Put the "scrubbed" note into the text. False if it was already there
     /// (or the file can't take one).
     fn add_note(&mut self) -> bool {
-        let added = match self.note_style() {
-            Some(None) => publish::with_note(&self.text).map(|(text, _)| text),
-            Some(Some(comment)) => publish::with_comment_note(&self.text, comment),
-            None => None,
-        };
-        match added {
+        match publish::with_note(&self.text).map(|(text, _)| text) {
             Some(text) => {
                 self.text = text;
                 true
@@ -803,8 +873,18 @@ impl MdReader {
             marks: &self.marks,
             scroll_to: self.scroll_to.take(), // only scroll once
             scroll_top: std::mem::take(&mut self.scroll_top_editor),
-            kind: self.kind,
             text_size: self.text_size,
+            kept_selection: self.last_selection,
+            spell: None,
+            map: self.doc_map,
+        };
+        // Spelling is worked out for the text as it is before this frame's
+        // typing; the editor checks it again next frame.
+        let view = if self.spell_on {
+            self.spell.refresh(&self.text);
+            editor::EditorView { spell: Some(&self.spell), ..view }
+        } else {
+            view
         };
         let shown = editor::show(ui, &mut self.text, &mut self.look, view);
         if shown.changed {
@@ -838,6 +918,22 @@ impl MdReader {
                 self.refocus = 2;
             }
             MenuItem::Format(action) => self.format(action),
+            MenuItem::Replace(range, word) => {
+                // Only if the text is still what the menu was opened on.
+                if self.text.get(range.clone()).is_some() {
+                    let before = self.text.clone();
+                    self.text.replace_range(range.clone(), &word);
+                    let end = range.start + word.len();
+                    self.refocus_selection = Some(editor::select(&self.ctx, &self.text, end..end));
+                    self.refocus = 2;
+                    self.record_edit(before);
+                }
+            }
+            MenuItem::AddWord(word) => {
+                self.spell.add(&word);
+                self.status = format!("Added \"{word}\" to your dictionary");
+            }
+            MenuItem::IgnoreWord(word) => self.spell.ignore(&word),
             // Done in the editor: the window sends the text box a cut, copy
             // or paste, exactly like Ctrl+X / Ctrl+C / Ctrl+V.
             MenuItem::Cut | MenuItem::Copy | MenuItem::Paste => {}
@@ -854,12 +950,6 @@ impl MdReader {
         ui.label(egui::RichText::new("Outline").strong());
         ui.separator();
 
-        // A config file has no headings: its # lines are comments (bash,
-        // junos), not titles.
-        if let file_ops::DocKind::Code(_) = self.kind {
-            ui.weak("Not a Markdown file: no headings.");
-            return;
-        }
         let headings = outline::headings(&self.text);
         if headings.is_empty() {
             ui.weak("No headings yet");
@@ -902,13 +992,7 @@ impl MdReader {
 
     /// The rendered preview.
     fn preview_pane(&mut self, ui: &mut egui::Ui) {
-        // A config file: shown as it is, one terminal block, not as Markdown.
-        if let file_ops::DocKind::Code(lang) = self.kind {
-            let top = std::mem::take(&mut self.scroll_top_preview);
-            preview::show_code(ui, &self.text, lang, &self.theme, top, self.text_size);
-            return;
-        }
-        let base = file_ops::image_base(self.path.as_deref());
+        let base = file_ops::image_base(self.doc_path().as_deref());
         let view = preview::PreviewView {
             theme: &self.theme,
             image_base: &base,
@@ -1033,6 +1117,10 @@ impl MdReader {
             .on_hover_text("Scrolling the editor scrolls the preview to the same place");
         ui.checkbox(&mut self.outline, "Outline panel")
             .on_hover_text("The document's headings, on the left - click one to jump to it");
+        ui.checkbox(&mut self.doc_map, "Document map")
+            .on_hover_text("A zoomed-out view of the whole document on the editor's right edge - click or drag it to scroll");
+        ui.checkbox(&mut self.spell_on, "Spell check")
+            .on_hover_text("Underlines misspelled words in the editor (not in code). Right-click one for suggestions");
         ui.menu_button("Text size", |ui| {
             if ui.button("Larger").clicked() {
                 self.set_text_size(self.text_size + 1.0);
@@ -1271,11 +1359,8 @@ impl eframe::App for MdReader {
         if self.publish.open {
             // Scan fresh each frame while the window is open, so the list
             // follows your edits.
-            // A config file is read as config from top to bottom.
-            let all_code = matches!(self.kind, file_ops::DocKind::Code(_));
-            let findings = publish::scan_doc(&self.text, all_code);
-            let can_note = self.note_style().is_some();
-            if let Some(action) = self.publish.show(&ctx, &self.text, &findings, can_note) {
+            let findings = publish::scan_doc(&self.text, false);
+            if let Some(action) = self.publish.show(&ctx, &self.text, &findings) {
                 self.publish_action(action, &findings);
             }
         }
@@ -1303,6 +1388,9 @@ impl eframe::App for MdReader {
         eframe::set_value(storage, "mono", &self.mono);
         eframe::set_value(storage, "text_size", &self.text_size);
         eframe::set_value(storage, "outline", &self.outline);
+        eframe::set_value(storage, "doc_map", &self.doc_map);
+        eframe::set_value(storage, "spell_check", &self.spell_on);
+        eframe::set_value(storage, "spell_words", &self.spell.added_words());
         eframe::set_value(storage, "sync_scroll", &self.sync_scroll);
         eframe::set_value(storage, "theme", &pref_name(self.theme_pref));
         eframe::set_value(storage, "layout", &self.layout.name());

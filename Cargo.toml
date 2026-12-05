@@ -3,7 +3,7 @@
 
 [package]
 name = "markdown-cfg"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 license = "MIT"
 description = "Markdown CFG: a lightweight Markdown reader/editor for network engineers"
@@ -43,6 +43,7 @@ rfd = "0.18"
 
 # Reading/writing the colors file (theme.toml).
 serde = { version = "1", features = ["derive"] }
+spellbook = "0.4.2"
 toml = "0.9"
 
 # Build-time only (not part of the program): puts assets/icon.ico into the

@@ -23,10 +23,11 @@ mod preview;
 mod publish;
 mod python;
 mod show;
+mod spell;
 mod theme;
 
 /// The one-word name: used for the settings folder and the app id.
-const APP_ID: &str = "MarkdownCFG";
+pub const APP_ID: &str = "MarkdownCFG";
 
 fn main() -> eframe::Result {
     carry_over_settings();

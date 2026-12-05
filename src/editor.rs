@@ -1,9 +1,8 @@
 //! The left-hand pane: formatting toolbar + plain-text editor.
 
-use crate::file_ops::DocKind;
 use crate::format::{self, Edit};
-use crate::highlight;
 use crate::md_style::{self, Style};
+use crate::spell::{Miss, Spell};
 use crate::theme::Theme;
 use eframe::egui::{self, text::CCursor, text::LayoutJob, text_selection::CCursorRange, Color32, FontId, TextFormat};
 use std::ops::Range;
@@ -108,7 +107,7 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
             }
         })
         .response
-        .on_hover_text("Code block (fence)");
+        .on_hover_text("Code block: wraps the selection in a fence, or - with the cursor in a block - changes that block's tag");
 
         if ui.button("—").on_hover_text("Horizontal line").clicked() {
             action = Some(Action::HorizontalRule);
@@ -187,7 +186,8 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
         if ui
             .button("Clear")
             .on_hover_text("Clear formatting: removes bold, italic, strikethrough and `code` \
-                            from the selection (or the word at the cursor). Ctrl+Space")
+                            from the selection (or the word at the cursor). In a code block, \
+                            removes the block's fences and keeps the text. Ctrl+Space")
             .clicked()
         {
             action = Some(Action::ClearFormat);
@@ -212,7 +212,6 @@ struct LookKey {
     mono: bool,
     dark: bool,
     marks: Marks,
-    kind: DocKind,
     text_size: f32,
 }
 
@@ -233,6 +232,35 @@ pub struct EditorLook {
     /// The selection at the moment of a right-click, held until the button
     /// is let go (see `show`).
     right_click_kept: Option<CCursorRange>,
+    /// One bar per laid-out row, for the document map (built with the galley).
+    map_rows: Vec<MapRow>,
+    /// The document map was clicked: scroll the editor here next frame.
+    map_jump: Option<f32>,
+    /// The misspelled word that was right-clicked, with its suggestions,
+    /// kept while the right-click menu is open.
+    spell_hit: Option<(Miss, Vec<String>)>,
+    /// The editor's scroll area (tests read how far it's scrolled).
+    #[cfg(test)]
+    scroll_id: Option<egui::Id>,
+}
+
+/// What a row of the document map shows.
+#[derive(Clone, Copy, PartialEq)]
+enum MapKind {
+    Text,
+    Heading,
+    Code,
+}
+
+/// One row of text, as the document map draws it: where it is in the
+/// laid-out text (galley coordinates) and what it is.
+#[derive(Clone, Copy)]
+struct MapRow {
+    top: f32,
+    bottom: f32,
+    left: f32,
+    right: f32,
+    kind: MapKind,
 }
 
 impl EditorLook {
@@ -251,10 +279,10 @@ impl EditorLook {
     /// of it: on a long file, copying the job means copying the whole
     /// document and every color change in it, every frame.
     fn galley(&mut self, ui: &egui::Ui, text: &str, how: Looks, wrap_width: f32) -> std::sync::Arc<egui::Galley> {
-        let Looks { mono, theme, marks, kind, text_size } = how;
+        let Looks { mono, theme, marks, text_size } = how;
         let fresh = matches!(&self.cache_key,
             Some(k) if k.text == text && k.mono == mono && k.dark == theme.dark && k.marks == *marks
-                && k.kind == kind && k.text_size == text_size);
+                && k.text_size == text_size);
 
         // Same text, same colors, same width as last frame: hand back the
         // very same galley. This is the scrolling case, and it costs one
@@ -268,16 +296,12 @@ impl EditorLook {
 
         if !fresh {
             self.job = build_job(text, how);
-            // Dark bands go behind the code blocks of a Markdown document. A
-            // config file has none: the whole editor is the terminal.
-            self.blocks = match kind {
-                DocKind::Markdown => md_style::code_blocks(text)
-                    .into_iter()
-                    .map(|r| format::byte_to_char(text, r.start)..format::byte_to_char(text, r.end))
-                    .collect(),
-                DocKind::Code(_) => Vec::new(),
-            };
-            self.cache_key = Some(LookKey { text: text.to_string(), mono, dark: theme.dark, marks: marks.clone(), kind, text_size });
+            // Dark bands go behind the code blocks.
+            self.blocks = md_style::code_blocks(text)
+                .into_iter()
+                .map(|r| format::byte_to_char(text, r.start)..format::byte_to_char(text, r.end))
+                .collect();
+            self.cache_key = Some(LookKey { text: text.to_string(), mono, dark: theme.dark, marks: marks.clone(), text_size });
             self.galley = None; // belongs to the old text
         }
 
@@ -291,6 +315,7 @@ impl EditorLook {
         // `make_mut` copies the galley out of egui's cache so we can move
         // its rows without disturbing the cached original.
         indent_code_rows(std::sync::Arc::make_mut(&mut galley), &self.blocks);
+        self.map_rows = map_rows(&galley, text, &self.blocks);
         self.galley = Some(galley.clone());
         self.galley_width = Some(wrap_width);
         galley
@@ -304,7 +329,6 @@ struct Looks<'a> {
     mono: bool,
     theme: &'a Theme,
     marks: &'a Marks,
-    kind: DocKind,
     /// View > Text size, in points.
     text_size: f32,
 }
@@ -337,6 +361,191 @@ fn indent_code_rows(galley: &mut egui::Galley, blocks: &[Range<usize>]) {
     }
     // Keep the galley's own width in step with the rows we moved.
     galley.rect.max.x = widest;
+}
+
+/// The rows of the document map: for each row that has text, where its
+/// text starts and ends, and whether it's a heading, code or plain text.
+fn map_rows(galley: &egui::Galley, text: &str, blocks: &[Range<usize>]) -> Vec<MapRow> {
+    // What each line of the text is (rows are walked in step with them).
+    let mut kinds = Vec::new();
+    let mut char_at = 0;
+    for line in text.split('\n') {
+        let in_code = blocks.iter().any(|b| b.start <= char_at && char_at < b.end);
+        let hashes = line.bytes().take_while(|&c| c == b'#').count();
+        let heading = (1..=6).contains(&hashes) && line[hashes..].starts_with(' ');
+        kinds.push(if in_code {
+            MapKind::Code
+        } else if heading {
+            MapKind::Heading
+        } else {
+            MapKind::Text
+        });
+        char_at += line.chars().count() + 1;
+    }
+    let mut out = Vec::new();
+    let mut line = 0;
+    for row in &galley.rows {
+        let kind = kinds.get(line).copied().unwrap_or(MapKind::Text);
+        // Leading spaces/tabs aren't drawn: the bar starts at the first letter.
+        let first = row.glyphs.iter().find(|g| !g.chr.is_whitespace());
+        if let Some(first) = first {
+            let rect = row.rect();
+            out.push(MapRow {
+                top: rect.top(),
+                bottom: rect.bottom(),
+                left: row.pos.x + first.pos.x,
+                right: rect.right(),
+                kind,
+            });
+        } else if kind == MapKind::Code {
+            // Empty lines in a block still belong to its band.
+            let rect = row.rect();
+            out.push(MapRow { top: rect.top(), bottom: rect.bottom(), left: 0.0, right: 0.0, kind });
+        }
+        if row.ends_with_newline {
+            line += 1;
+        }
+    }
+    out
+}
+
+/// Width of the document map, on the editor's right edge.
+const MAP_WIDTH: f32 = 90.0;
+/// The map shows the text at most this big (1/8 size); a long document
+/// is squeezed further so all of it fits.
+const MAP_SCALE: f32 = 0.125;
+
+/// Draw the document map in `rect`. `galley_top` is where the text starts
+/// in the scrolled content, `offset` how far it's scrolled, `content` and
+/// `view` the heights of everything and of what's on screen. Returns
+/// where to scroll to if the map was clicked or dragged.
+fn document_map(ui: &mut egui::Ui, rect: egui::Rect, look: &EditorLook, theme: &Theme, scroll: MapScroll) -> Option<f32> {
+    let MapScroll { galley_top, offset, content, view } = scroll;
+    let response = ui.interact(rect, egui::Id::unique("document_map"), egui::Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+    let dark = theme.dark;
+    // A slightly different shade from the editor, so the strip reads as a strip.
+    let strip = if dark { Color32::from_gray(30) } else { Color32::from_gray(236) };
+    painter.rect_filled(rect, 0.0, strip);
+
+    let scale = MAP_SCALE.min(rect.height() / content.max(1.0));
+    // Sideways: fit the widest row into the strip, at most the same scale.
+    let widest = look.map_rows.iter().map(|r| r.right).fold(1.0, f32::max);
+    let sx = (MAP_SCALE * 1.4).min((rect.width() - 10.0) / widest);
+    let y = |gy: f32| rect.top() + (galley_top + gy) * scale;
+    let x = |gx: f32| rect.left() + 5.0 + gx * sx;
+
+    let text = if dark { Color32::from_gray(120) } else { Color32::from_gray(150) };
+    let heading = if dark { Color32::from_rgb(0x4F, 0xA3, 0xFF) } else { Color32::from_rgb(0x09, 0x69, 0xDA) };
+    let code = Color32::from_gray(150);
+    // Code blocks: one dark band per run of code rows, like the editor's.
+    let mut band: Option<(f32, f32)> = None;
+    let mut bands = Vec::new();
+    for row in &look.map_rows {
+        if row.kind == MapKind::Code {
+            band = Some(match band {
+                Some((top, _)) => (top, row.bottom),
+                None => (row.top, row.bottom),
+            });
+        } else if let Some(b) = band.take() {
+            bands.push(b);
+        }
+    }
+    bands.extend(band);
+    for (top, bottom) in bands {
+        let r = egui::Rect::from_min_max(egui::pos2(rect.left() + 3.0, y(top) - 1.0), egui::pos2(rect.right() - 3.0, y(bottom) + 1.0));
+        painter.rect_filled(r, 2.0, theme.background());
+    }
+    for row in &look.map_rows {
+        if row.right <= row.left {
+            continue;
+        }
+        let (color, height) = match row.kind {
+            MapKind::Heading => (heading, 0.8),
+            MapKind::Code => (code, 0.55),
+            MapKind::Text => (text, 0.55),
+        };
+        let top = y(row.top);
+        let h = ((row.bottom - row.top) * scale * height).max(1.0);
+        let r = egui::Rect::from_min_max(egui::pos2(x(row.left), top), egui::pos2(x(row.right).min(rect.right() - 4.0), top + h));
+        painter.rect_filled(r, 0.0, color);
+    }
+    // The part that's on screen.
+    let shown = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 1.0, rect.top() + offset * scale),
+        egui::pos2(rect.right() - 1.0, rect.top() + (offset + view) * scale),
+    );
+    let (fill, edge) = if dark {
+        (Color32::from_white_alpha(22), Color32::from_white_alpha(70))
+    } else {
+        (Color32::from_black_alpha(18), Color32::from_black_alpha(60))
+    };
+    painter.rect(shown, 2.0, fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+
+    // Click or drag: put that spot in the middle of the editor.
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let at = response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on())?;
+    let target = (at.y - rect.top()) / scale - view / 2.0;
+    Some(target.clamp(0.0, (content - view).max(0.0)))
+}
+
+/// Where the editor is scrolled, for the document map.
+struct MapScroll {
+    galley_top: f32,
+    offset: f32,
+    content: f32,
+    view: f32,
+}
+
+/// Red wavy lines under the misspelled words that are on screen. The word
+/// the cursor is in is left alone while you're still typing it.
+fn spell_lines(ui: &egui::Ui, galley: &egui::Galley, origin: egui::Pos2, misses: &[Miss], cursor: Option<usize>) {
+    if misses.is_empty() {
+        return;
+    }
+    let clip = ui.clip_rect();
+    let color = if ui.visuals().dark_mode { Color32::from_rgb(0xF2, 0x5C, 0x54) } else { Color32::from_rgb(0xD0, 0x1F, 0x1F) };
+    let stroke = egui::Stroke::new(1.0, color);
+    let mut char_at = 0;
+    let mut m = 0; // first miss not yet behind us (misses are in order)
+    for row in &galley.rows {
+        let start = char_at;
+        let len = row.char_count_excluding_newline().0;
+        char_at += row.char_count_including_newline().0;
+        let rect = row.rect().translate(origin.to_vec2());
+        if rect.bottom() < clip.top() {
+            continue;
+        }
+        if rect.top() > clip.bottom() {
+            break;
+        }
+        while m < misses.len() && misses[m].chars.end <= start {
+            m += 1;
+        }
+        for miss in misses[m..].iter().take_while(|miss| miss.chars.start < start + len) {
+            if cursor.is_some_and(|c| miss.chars.start <= c && c <= miss.chars.end) {
+                continue;
+            }
+            let from = miss.chars.start.max(start) - start;
+            let to = miss.chars.end.min(start + len) - start;
+            let x0 = rect.left() + row.x_offset(egui::text::CharIndex(from));
+            let x1 = rect.left() + row.x_offset(egui::text::CharIndex(to));
+            let base = rect.bottom() - 1.5;
+            // A zigzag, 2 px up and down.
+            let mut points = Vec::new();
+            let mut px = x0;
+            let mut up = false;
+            while px < x1 {
+                points.push(egui::pos2(px, if up { base - 2.0 } else { base }));
+                px += 2.0;
+                up = !up;
+            }
+            points.push(egui::pos2(x1, if up { base - 2.0 } else { base }));
+            ui.painter().add(egui::Shape::line(points, stroke));
+        }
+    }
 }
 
 /// The dark "terminal" bands behind the code blocks, plus a lighter title
@@ -457,7 +666,7 @@ pub fn code_size(text_size: f32) -> f32 {
 pub const LINE_SPACING: f32 = 1.4; // line height = font size x this (the preview's code blocks use it too)
 
 fn build_job(text: &str, how: Looks) -> LayoutJob {
-    let Looks { mono, theme, marks, kind, text_size } = how;
+    let Looks { mono, theme, marks, text_size } = how;
     let mut job = LayoutJob::default();
     let (mark_bg, current_bg) = mark_colors(theme.dark);
     // `inline code` background: a shade darker than the editor.
@@ -466,13 +675,7 @@ fn build_job(text: &str, how: Looks) -> LayoutJob {
     let (band_mark_bg, band_current_bg) = mark_colors(true);
     let mut m = 0; // index of the next search match that could apply
 
-    // A Markdown document is styled as Markdown; a config file is colored
-    // as its language from top to bottom.
-    let pieces = match kind {
-        DocKind::Markdown => md_style::style(text),
-        DocKind::Code(lang) => code_pieces(text, lang),
-    };
-    for (range, style) in pieces {
+    for (range, style) in md_style::style(text) {
         // Part of a fenced code block (drawn on a dark band, one tab in)?
         let in_block = matches!(style, Style::Fence | Style::CodeBlock | Style::Config(_));
         let code = in_block || style == Style::InlineCode;
@@ -536,25 +739,6 @@ fn build_job(text: &str, how: Looks) -> LayoutJob {
     job
 }
 
-/// A whole config file as styled pieces: colored as `lang`, or plain code
-/// text for a .txt / .log file (None).
-fn code_pieces(text: &str, lang: Option<highlight::Lang>) -> Vec<(Range<usize>, Style)> {
-    let Some(lang) = lang else {
-        return vec![(0..text.len(), Style::CodeBlock)];
-    };
-    // The highlighter hands back (text, kind) pieces that, put together,
-    // are exactly the original text: turn them back into byte ranges.
-    let mut at = 0;
-    highlight::highlight(text, lang)
-        .into_iter()
-        .map(|(piece, kind)| {
-            let range = at..at + piece.len();
-            at += piece.len();
-            (range, Style::Config(kind))
-        })
-        .collect()
-}
-
 /// What the editor needs to know each frame, besides the text itself.
 pub struct EditorView<'a> {
     pub theme: &'a Theme,
@@ -574,10 +758,18 @@ pub struct EditorView<'a> {
     /// show an empty editor: the view would still be a page down, past
     /// the end of the new text.
     pub scroll_top: bool,
-    /// Markdown, or a config file shown as it is (see `file_ops::doc_kind`).
-    pub kind: DocKind,
     /// View > Text size, in points (the preview uses the same).
     pub text_size: f32,
+    /// The last selection made while the editor had the keyboard. Opening a
+    /// toolbar menu takes the keyboard away and egui stops drawing the
+    /// selection, though the menu still acts on it - so while a menu is
+    /// open we draw it ourselves.
+    pub kept_selection: Option<CCursorRange>,
+    /// View > Spell check: the checker (already refreshed for this text),
+    /// or None when it's off.
+    pub spell: Option<&'a Spell>,
+    /// View > Document map: the zoomed-out strip on the right.
+    pub map: bool,
 }
 
 /// What the editor did this frame.
@@ -598,7 +790,17 @@ pub struct Shown {
 
 /// Draw the editor.
 pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: EditorView) -> Shown {
-    let EditorView { theme, mono, refocus, marks, scroll_to, scroll_top, kind, text_size } = view;
+    let EditorView { theme, mono, refocus, marks, scroll_to, scroll_top, text_size, kept_selection, spell, map } = view;
+    // A toolbar menu (``` / List / Table ...) is open and has the keyboard:
+    // keep the selection it will act on in sight. Only then, so clicking
+    // into the preview doesn't leave an old selection painted.
+    let chars = text.chars().count();
+    let ghost = kept_selection.filter(|range| {
+        !range.is_empty()
+            && range.primary.index.0.max(range.secondary.index.0) <= chars
+            && !has_focus(ui.ctx())
+            && egui::Popup::is_any_open(ui.ctx())
+    });
 
     let mut changed = false;
     let mut top = 0;
@@ -627,8 +829,18 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
     let mut area = egui::ScrollArea::vertical().id_salt("editor");
     if scroll_top {
         area = area.vertical_scroll_offset(0.0);
+    } else if let Some(y) = look.map_jump.take() {
+        area = area.vertical_scroll_offset(y);
     }
-    area
+    // The document map takes a strip on the right; the text gets the rest.
+    let full = ui.available_rect_before_wrap();
+    let map_rect = map.then(|| egui::Rect::from_min_max(egui::pos2(full.right() - MAP_WIDTH, full.top()), full.max));
+    let text_rect = match map_rect {
+        Some(m) => egui::Rect::from_min_max(full.min, egui::pos2(m.left() - 2.0, full.bottom())),
+        None => full,
+    };
+    let mut galley_top = 0.0;
+    let scrolled = ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| area
         .auto_shrink(false)
         // Always show the scroll bar, so it's clear there's more to scroll.
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
@@ -644,7 +856,12 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
             let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
                 // Not just layout_job: code lines that wrap need their
                 // continuation rows indented onto the band as well.
-                look.galley(ui, buf.as_str(), Looks { mono, theme, marks, kind, text_size }, wrap_width)
+                let mut galley = look.galley(ui, buf.as_str(), Looks { mono, theme, marks, text_size }, wrap_width);
+                if let Some(range) = &ghost {
+                    // Paints into a copy: the cached galley stays clean.
+                    egui::text_selection::visuals::paint_text_selection(&mut galley, ui.visuals(), range, None);
+                }
+                galley
             };
 
             // .show() instead of ui.add() also hands back the laid-out text
@@ -679,8 +896,9 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
             // The right-click menu, working from the selection saved when it
             // was opened (see `menu_selection` above).
             let has_selection = menu_selection.is_some();
+            let spell_hit = look.spell_hit.as_ref().filter(|_| spell.is_some());
             response.context_menu(|ui| {
-                menu = context_menu(ui, has_selection, kind);
+                menu = context_menu(ui, has_selection, spell_hit);
                 // Cut, Copy and Paste go the same way as Ctrl+X / C / V: the
                 // window sends the text box a cut, copy or paste, with the
                 // keyboard put back in the editor so the text box takes it.
@@ -712,15 +930,26 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
             // Now fill in the background: the editor color (soft dark gray or
             // off-white), then a dark band behind each code block.
             let corner = ui.visuals().widgets.inactive.corner_radius;
-            // A config file: the whole editor is the terminal (its colors are
-            // made for the dark code background, in both themes).
-            let background = match kind {
-                DocKind::Markdown => editor_background(theme.dark),
-                DocKind::Code(_) => theme.background(),
-            };
-            let mut shapes = vec![egui::Shape::rect_filled(response.rect, corner, background)];
+            let mut shapes = vec![egui::Shape::rect_filled(response.rect, corner, editor_background(theme.dark))];
             shapes.extend(code_bands(&output.galley, output.galley_pos, &look.blocks, response.rect.right() - 6.0, theme));
             ui.painter().set(background_slot, egui::Shape::Vec(shapes));
+            galley_top = output.galley_pos.y - ui.max_rect().top();
+
+            // Spelling: wavy lines, and which misspelled word a right-click hit.
+            if let Some(spell) = spell {
+                let cursor = response.has_focus().then(|| output.state.cursor.char_range()).flatten().map(|r| r.primary.index.0);
+                spell_lines(ui, &output.galley, output.galley_pos, spell.misses(), cursor);
+                if pressed
+                    && let Some(at) = response.hover_pos()
+                {
+                    let at = output.galley.cursor_from_pos(at - output.galley_pos).index.0;
+                    look.spell_hit = spell
+                        .misses()
+                        .iter()
+                        .find(|m| m.chars.start <= at && at < m.chars.end)
+                        .map(|m| (m.clone(), spell.suggest(&m.word, 6)));
+                }
+            }
 
             // Scroll the current search match into the middle of the view.
             if let Some(range) = scroll_to {
@@ -735,10 +964,27 @@ pub fn show(ui: &mut egui::Ui, text: &mut String, look: &mut EditorLook, view: E
                     state.store(ui.ctx(), editor_id());
                 }
             }
-        });
+        })).inner;
+    #[cfg(test)]
+    {
+        look.scroll_id = Some(scrolled.id);
+    }
+    if let Some(rect) = map_rect {
+        let scroll = MapScroll {
+            galley_top,
+            offset: scrolled.state.clamped_offset().y,
+            content: scrolled.content_size.y,
+            view: scrolled.inner_rect.height(),
+        };
+        if let Some(y) = document_map(ui, rect, look, theme, scroll) {
+            look.map_jump = Some(y);
+            ui.ctx().request_repaint();
+        }
+    }
     // The right-click is over once the button is up and the menu has closed.
     if !pressed && !held && !menu_open {
         look.right_click_kept = None;
+        look.spell_hit = None;
     }
     Shown { changed, top, selection, menu }
 }
@@ -754,12 +1000,39 @@ pub enum MenuItem {
     SelectAll,
     /// A toolbar action: Bold, Italic, Link ...
     Format(Action),
+    /// Spelling: put this word in place of the misspelled one (byte range).
+    Replace(Range<usize>, String),
+    /// Spelling: never flag this word again (saved).
+    AddWord(String),
+    /// Spelling: don't flag this word for the rest of this run.
+    IgnoreWord(String),
 }
 
 /// Draw the right-click menu; returns what was picked.
-/// Formatting is only offered for Markdown - a config file has no use for **bold**.
-fn context_menu(ui: &mut egui::Ui, has_selection: bool, kind: DocKind) -> Option<MenuItem> {
+fn context_menu(ui: &mut egui::Ui, has_selection: bool, spell_hit: Option<&(Miss, Vec<String>)>) -> Option<MenuItem> {
     let mut picked = None;
+    // Right-clicked a misspelled word: the suggestions come first.
+    if let Some((miss, suggestions)) = spell_hit {
+        if suggestions.is_empty() {
+            ui.add_enabled(false, egui::Button::new("No suggestions"));
+        }
+        for word in suggestions {
+            if ui.button(egui::RichText::new(word).strong()).clicked() {
+                picked = Some(MenuItem::Replace(miss.bytes.clone(), word.clone()));
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button(format!("Add \"{}\" to dictionary", miss.word)).clicked() {
+            picked = Some(MenuItem::AddWord(miss.word.clone()));
+            ui.close();
+        }
+        if ui.button("Ignore").on_hover_text("Don't flag this word again until Markdown CFG is closed").clicked() {
+            picked = Some(MenuItem::IgnoreWord(miss.word.clone()));
+            ui.close();
+        }
+        ui.separator();
+    }
     let mut item = |ui: &mut egui::Ui, enabled: bool, label: &str, keys: &str, what: MenuItem| {
         if ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys)).clicked() {
             picked = Some(what);
@@ -770,18 +1043,16 @@ fn context_menu(ui: &mut egui::Ui, has_selection: bool, kind: DocKind) -> Option
     item(ui, has_selection, "Copy", "Ctrl+C", MenuItem::Copy);
     item(ui, true, "Paste", "Ctrl+V", MenuItem::Paste);
     item(ui, true, "Select all", "Ctrl+A", MenuItem::SelectAll);
-    if kind == DocKind::Markdown {
-        ui.separator();
-        item(ui, true, "Bold", "Ctrl+B", MenuItem::Format(Action::Bold));
-        item(ui, true, "Italic", "Ctrl+I", MenuItem::Format(Action::Italic));
-        item(ui, true, "Strikethrough", "Ctrl+Shift+X", MenuItem::Format(Action::Strike));
-        item(ui, true, "Inline code", "", MenuItem::Format(Action::InlineCode));
-        ui.separator();
-        item(ui, true, "Link", "", MenuItem::Format(Action::Link));
-        item(ui, true, "Line break", "Shift+Enter", MenuItem::Format(Action::LineBreak));
-        ui.separator();
-        item(ui, true, "Clear formatting", "Ctrl+Space", MenuItem::Format(Action::ClearFormat));
-    }
+    ui.separator();
+    item(ui, true, "Bold", "Ctrl+B", MenuItem::Format(Action::Bold));
+    item(ui, true, "Italic", "Ctrl+I", MenuItem::Format(Action::Italic));
+    item(ui, true, "Strikethrough", "Ctrl+Shift+X", MenuItem::Format(Action::Strike));
+    item(ui, true, "Inline code", "", MenuItem::Format(Action::InlineCode));
+    ui.separator();
+    item(ui, true, "Link", "", MenuItem::Format(Action::Link));
+    item(ui, true, "Line break", "Shift+Enter", MenuItem::Format(Action::LineBreak));
+    ui.separator();
+    item(ui, true, "Clear formatting", "Ctrl+Space", MenuItem::Format(Action::ClearFormat));
     picked
 }
 
@@ -950,6 +1221,8 @@ mod tests {
         look: EditorLook,
         theme: Theme,
         marks: Marks,
+        spell: Option<Spell>,
+        map: bool,
     }
 
     impl Harness {
@@ -960,6 +1233,8 @@ mod tests {
                 look: EditorLook::default(),
                 theme: Theme::default(),
                 marks: Marks::default(),
+                spell: None,
+                map: false,
             }
         }
 
@@ -972,7 +1247,8 @@ mod tests {
                 ..Default::default()
             };
             let mut shown = None;
-            let (text, look, theme, marks) = (&mut self.text, &mut self.look, &self.theme, &self.marks);
+            let (text, look, theme, marks, spell) = (&mut self.text, &mut self.look, &self.theme, &self.marks, self.spell.as_ref());
+            let map = self.map;
             let out = self.ctx.run_ui(raw, |ui| {
                 let view = EditorView {
                     theme,
@@ -981,8 +1257,10 @@ mod tests {
                     marks,
                     scroll_to: None,
                     scroll_top: false,
-                    kind: DocKind::Markdown,
                     text_size: DEFAULT_TEXT_SIZE,
+                    kept_selection: None,
+                    spell,
+                    map,
                 };
                 shown = Some(show(ui, text, look, view));
             });
@@ -1061,6 +1339,54 @@ mod tests {
         assert_eq!(h.selection(), Some(0..5));
     }
 
+    /// Right-click a misspelled word: its suggestions are at the top of
+    /// the menu, and picking one replaces the word.
+    #[test]
+    fn right_click_offers_spelling_suggestions() {
+        use egui::PointerButton::{Primary, Secondary};
+        let want = MenuItem::Replace(0..5, "hello".into());
+        let on_word = egui::pos2(30.0, 30.0);
+        let found = (4..120).step_by(4).any(|dy| {
+            let mut h = Harness::new("hellp world
+");
+            let mut spell = Spell::default();
+            crate::spell::load_now();
+            spell.refresh(&h.text);
+            assert_eq!(spell.misses().len(), 1, "hellp is flagged");
+            h.spell = Some(spell);
+            h.frame(vec![]);
+            h.click(Secondary, on_word);
+            h.frame(vec![]);
+            let at = on_word + egui::vec2(30.0, dy as f32);
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: Primary, pressed, modifiers: Default::default() };
+            h.frame(vec![egui::Event::PointerMoved(at)]);
+            h.frame(vec![press(true)]);
+            let (shown, _, _) = h.frame(vec![press(false)]);
+            shown.menu.as_ref() == Some(&want)
+        });
+        assert!(found, "\"hello\" is offered for \"hellp\"");
+    }
+
+    /// Clicking near the bottom of the document map scrolls the editor down.
+    #[test]
+    fn clicking_the_document_map_scrolls() {
+        use egui::PointerButton::Primary;
+        let long: String = (1..=300).map(|i| format!("line {i}
+")).collect();
+        let mut h = Harness::new(&long);
+        h.map = true;
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let offset = |h: &Harness| {
+            egui::scroll_area::State::load(&h.ctx, h.look.scroll_id.expect("editor ran")).map_or(0.0, |s| s.clamped_offset().y)
+        };
+        assert_eq!(offset(&h), 0.0);
+        // The map is the strip on the right of the 800 px wide window.
+        h.click(Primary, egui::pos2(800.0 - MAP_WIDTH / 2.0, 500.0));
+        h.frame(vec![]);
+        assert!(offset(&h) > 1000.0, "scrolled to {}", offset(&h));
+    }
+
     #[test]
     fn right_click_copy_copies_the_selection() {
         let (mut h, requests) = right_click_and_pick(MenuItem::Copy).expect("Copy is in the menu and enabled");
@@ -1079,5 +1405,67 @@ mod tests {
         assert_eq!(copied, vec!["hello".to_string()]);
         assert!(shown.changed);
         assert_eq!(h.text, " world\nsecond line\n");
+    }
+
+    /// A selection made in the editor stays painted while a toolbar menu
+    /// (a real menu_button, opened with a real click) has the keyboard.
+    #[test]
+    fn selection_stays_visible_while_a_toolbar_menu_is_open() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let marks = Marks::default();
+        let mut look = EditorLook::default();
+        let mut text = "hostname R1
+interface Gi0/1
+".to_string();
+        let selected = CCursorRange::two(CCursor::new(0), CCursor::new(8));
+        let highlight = ctx.global_style().visuals.selection.bg_fill;
+        let button = std::cell::Cell::new(egui::Rect::NOTHING);
+
+        // One frame: a menu button, then the editor. Returns whether any
+        // text on screen has the selection color painted into it.
+        let mut frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                button.set(ui.menu_button("menu", |ui| ui.label("item")).response.rect);
+                let view = EditorView {
+                    theme: &theme,
+                    mono: false,
+                    refocus: None,
+                    marks: &marks,
+                    scroll_to: None,
+                    scroll_top: false,
+                    text_size: DEFAULT_TEXT_SIZE,
+                    kept_selection: Some(selected),
+                    spell: None,
+                    map: false,
+                };
+                show(ui, &mut text, &mut look, view);
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) => {
+                    t.galley.rows.iter().any(|row| row.visuals.mesh.vertices.iter().any(|v| v.color == highlight))
+                }
+                _ => false,
+            })
+        };
+
+        assert!(!frame(vec![]), "no menu open: nothing extra painted");
+        let at = button.get().center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at), click(true)]);
+        frame(vec![click(false)]);
+        assert!(egui::Popup::is_any_open(&ctx), "the click opened the menu");
+        assert!(frame(vec![]), "menu open: the selection is painted");
     }
 }

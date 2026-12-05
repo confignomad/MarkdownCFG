@@ -18,5 +18,6 @@ allow = [
     "Unicode-3.0",       # Unicode data tables - permissive
     "OFL-1.1",           # bundled egui fonts
     "Ubuntu-font-1.0",   # bundled egui fonts
+    "MPL-2.0",           # spellbook (spell check) - file-level copyleft, used unchanged
 ]
 confidence-threshold = 0.8

@@ -4,8 +4,9 @@ First draft: Sunday, November 29, 2026
 
 A lightweight Markdown reader/editor for network engineers.
 Editor on the left, live preview on the right, with syntax highlighting
-for Cisco, Junos, Bash, YAML, JSON and pasted `show` output. Config files
-(`.cisco-ios`, `.cfg`, `.junos`, `.sh` ...) open as configs, line for line.
+for Cisco, Junos, Bash, YAML, JSON and pasted `show` output. Open a config
+(`.cisco-ios`, `.cfg`, `.txt`, `.sh` ...) and it becomes a Markdown note with the
+config in a tagged code block - the config file itself is never changed.
 
 **Before you share a document, run the publish check** (Tools menu, or
 Ctrl+Shift+P). It finds every public IP address and BGP AS number, the
@@ -34,7 +35,7 @@ Ready-made builds come from GitHub, so you don't need Rust installed:
 The Windows `.exe` has the C runtime built in, so it starts on a PC with no
 Visual C++ Redistributable installed - the build checks that every time.
 
-## Features (v1.1.0)
+## Features (v1.2.0)
 
 - **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
   public IPv4 and IPv6 address and every password or secret (enable secret, username ...
@@ -57,10 +58,19 @@ Visual C++ Redistributable installed - the build checks that every time.
   `{{ placeholders }}` are left alone.
   **Scrub everything** replaces all of it in one go (one Ctrl+Z puts it back). With
   **Add a note saying what was scrubbed** ticked (the default), a note goes at the top:
-  a Note box in Markdown, `!` or `#` comment lines in a config file, listing what was
-  replaced and the RFC behind each example value. Once the note is in, its button and
-  checkbox grey out. A config file (`.cisco-ios`, `.cfg`...)
-  is checked as config from top to bottom.
+  a Note box listing what was replaced and the RFC behind each example value. Once the
+  note is in, its button and checkbox grey out.
+- **Spell check** (View > Spell check, on by default): misspelled words get a red wavy
+  underline in the editor. Right-click one for suggestions, **Add to dictionary** (kept
+  between runs) or **Ignore** (until you close the app). Only prose is checked: code
+  blocks, `inline code`, links and URLs are skipped, and so is anything that looks
+  technical - ACRONYMS, mixedCase like IPv6, and words with digits, dots, slashes or
+  underscores (Gi0/1, switch.cfg, site_id). Common networking words (subnet, VLAN,
+  hostname, loopback ...) are known. US English; the word you're typing isn't flagged
+  until you move off it.
+- **Document map** (View > Document map, on by default): a zoomed-out view of the whole
+  document on the editor's right edge - headings in blue, code blocks as dark bands, and
+  a box showing what's on screen. Click or drag it to scroll.
 - **Outline panel** (View > Outline panel, remembered): every heading in the document
   down the left, indented by level. Click one to jump to it - the editor scrolls there
   and puts the cursor on it. A `#` inside a ` ```bash ` block is a shell comment, not a
@@ -88,7 +98,9 @@ Visual C++ Redistributable installed - the build checks that every time.
   Note / Tip / Important / Warning / Caution box), **Link**,
   **Image** (pick a file; saved as a relative path when it's in the same folder tree as your .md),
   and **Clear** (removes bold, italic, strikethrough and `code` from the selection, or from
-  the word at the cursor).
+  the word at the cursor; in a code block it removes the block's fences and keeps the text).
+  With the cursor in a code block, the **```** list changes that block's tag instead of
+  starting a new block (plain takes the tag off).
   Select text first to format it, or click with nothing selected to insert a placeholder.
   Bold, Italic, Strikethrough, Quote and the lists toggle: pick again to remove them.
   Line breaks: like every Markdown reader (GitHub, VS Code...), lines with a single Enter
@@ -98,12 +110,16 @@ Visual C++ Redistributable installed - the build checks that every time.
   Tip: `<word>` vanishes from the preview (Markdown reads it as an HTML tag); write
   `\<word\>` or put it in `code` to show the angle brackets.
   Ctrl+Z undoes a toolbar change, Ctrl+Y redoes it.
-- **Config files open as configs:** a `.cisco-ios`, `.ios`, `.cisco`, `.cfg` or `.conf` file
-  is shown line for line as a cisco block in both panes (`.junos` as junos, `.sh` / `.bash`
-  as bash, `.yml` / `.yaml` / `.json` as yaml / json, `.py` as python, `.j2` / `.jinja` as
-  Jinja templates, `.txt` / `.log` as plain text), instead
-  of being read as Markdown - where its lines would run together, and a row of dashes would
-  turn the text above it into a heading. `.md` and anything else open as Markdown.
+- **Configs open as Markdown notes, and only `.md` files are saved:** open a `.cfg`,
+  `.cisco-ios`, `.txt`, `.junos`, `.sh`, `.yml`, `.json`, `.py`, `.j2` ... and you get a new
+  Markdown document with the config in one code block, tagged with its language
+  (` ```cisco `, ` ```junos ` ...) - just like the welcome page. Write notes above and
+  below it, change the tag, add more blocks. The title bar shows where it goes
+  (`switch.cfg → switch.md (not saved)`); Save offers `switch.md` in the same folder, and
+  the config itself is never written to. A `.txt` could be anything, so its text decides
+  the tag: a Cisco config is cisco, `set` lines junos, a `R1#show ...` paste show output;
+  a `.txt` of plain notes opens as it is. The one exception is `theme.toml`
+  (View > Edit colors), which is saved in place.
 - **Terminal-style code blocks:** fenced blocks are drawn one tab in, on a near-black
   background with a title bar (the language and a Copy button), in both the editor and the
   preview, and in both the dark and light theme. Only the display is indented: the file
@@ -196,7 +212,12 @@ Visual C++ Redistributable installed - the build checks that every time.
 in the preview straight away; **Save** writes them to `theme.toml` (your comments and
 word colors are kept), **Cancel** puts the old colors back.
 
-**By hand:** on first run Markdown CFG creates `theme.toml` next to the program.
+**By hand:** the colors file is `theme.toml` in your settings folder
+(`%APPDATA%\MarkdownCFG\data\` on Windows, `~/.local/share/MarkdownCFG/` on Linux). It
+isn't there until you need it: until then the built-in colors are used. **Save** in
+View > Colors, or **Edit theme.toml**, creates it; the Colors window shows its path and
+has an **Open folder** button. (Up to v1.1 it sat next to the program; a file there is
+copied over once on first run, and the old one is left alone - delete it when you like.)
 Code blocks look like a terminal in both themes, so one set of colors, `[code]`, is used
 for both. The title bar and border shades are worked out from `background`:
 
@@ -252,12 +273,12 @@ The first build downloads the dependencies and takes a few minutes.
 After that, builds are much faster.
 
 **Standalone .exe (Windows):** `target\release\MarkdownCFG.exe` is the whole app, one
-file of about 6 MB. Copy it anywhere and run it, no installer needed. The Microsoft C
+file of about 7 MB. Copy it anywhere and run it, no installer needed. The Microsoft C
 runtime is built in (set in `.cargo/config.toml`), so it also runs on PCs without the
-Visual C++ Redistributable. Put it in a folder you can write to (e.g.
-`%LOCALAPPDATA%\Programs\MarkdownCFG`), not `C:\Program Files`: `theme.toml` is created
-next to the .exe. Settings (zoom, theme, recent files) are kept per user in
-`%APPDATA%\MarkdownCFG`. Close the app before rebuilding: Windows locks a running .exe
+Visual C++ Redistributable. It never writes to its own folder, so it runs from
+`C:\Program Files`, a read-only share or a USB stick just as well. Settings (zoom, theme,
+recent files, added spelling words) and your colors (`theme.toml`, once you save some)
+are kept per user in `%APPDATA%\MarkdownCFG\data`. Close the app before rebuilding: Windows locks a running .exe
 ("Access is denied").
 
 **Windows .exe icon:** the build embeds `assets/icon.ico` using the Windows resource
@@ -277,7 +298,9 @@ cargo install cargo-deny
 cargo deny check licenses
 ```
 
-The allow-list is in `deny.toml`.
+The allow-list is in `deny.toml`. The one non-MIT-style entry is **MPL-2.0**, for the
+spell checker `spellbook`: MPL is file-level copyleft, so it only covers spellbook's own
+files (used unchanged from crates.io) and doesn't reach this MIT code.
 
 ## Project layout
 
@@ -287,8 +310,10 @@ src/app.rs        app state, menus, layouts (Editor / Split / Preview), text siz
 src/editor.rs     the editor pane: toolbar, text box, right-click menu (+ tests)
 src/format.rs     what each toolbar button does to the text (+ tests)
 src/md_style.rs   Markdown highlighting for the editor pane (+ tests)
-src/preview.rs    the preview pane: terminal-style code blocks, config files (+ tests)
+src/preview.rs    the preview pane: terminal-style code blocks (+ tests)
 src/outline.rs    the Outline panel: the document's headings (+ tests)
+src/spell.rs      spell check: which words are prose, misspellings, suggestions (+ tests)
+assets/dict/      the en_US Hunspell dictionary (SCOWL) built into the .exe, + its license
 src/highlight.rs  the cisco/junos highlighter (+ tests)
 src/bash.rs       the bash highlighter (+ tests)
 src/show.rs       the ```show (command output) highlighter (+ tests)
@@ -297,7 +322,7 @@ src/python.rs     the python highlighter (+ tests)
 src/jinja.rs      the jinja highlighter: Cisco colors with the tags on top (+ tests)
 src/publish.rs    Tools > Publish check: addresses, AS numbers, hostnames,
                   domains, SNMP info, secrets; scrubbing and the note (+ tests)
-src/file_ops.rs   open/save, line endings, which files are configs, recent files (+ tests)
+src/file_ops.rs   open/save, line endings, configs as notes (tag guessing), recent files (+ tests)
 src/find.rs       find and replace: search functions (+ tests) and the find bar
 src/theme.rs      theme.toml colors and the light theme's shades (+ tests)
 src/colors.rs     View > Colors... window (color picker)
@@ -333,6 +358,7 @@ examples/welcome.md  shown at startup when no file is open
 | **v0.9.2** | Fix: the Linux download runs on older machines again. It was built on GitHub's newest Ubuntu and wanted glibc 2.43, so it would not start on Ubuntu 24.04 or anything before it; it is now built on 22.04 (glibc 2.35). The Windows `.exe` was never affected |
 | **v1.0.0** | First stable release. Config files (`.cisco-ios`, `.cfg`, `.conf`, `.junos`, `.sh`, `.yml`, `.json`, `.txt`) open as configs, line for line, instead of being read as Markdown. Publish check: hostnames and domains (everywhere they appear), SNMP location/contact and secrets are replaced with placeholders; **Scrub everything** and a "Scrubbed for publishing" note. Text size: the same in the editor and preview, adjustable (View > Text size, status bar). Right-click menu: Cut, Copy, Paste, Select all, formatting. **Break** button and Shift+Enter for line breaks every reader shows. Fixes: stray `^M` (`\r`) at line ends, a BOM hiding the first heading |
 | **v1.1.0** | ` ```python ` blocks (docstrings and triple-quoted strings across lines) and ` ```jinja ` templates (Cisco colors with the `{{ }}`, `{% %}` and `{# #}` tags on top); `.py` and `.j2` / `.jinja` files open as code, and a publish note in a template is a `{# #}` comment so it never ends up in a rendered config. The publish check also finds `password = "..."` and `api_token: ...` in code. The ` ``` ` list is A-Z, and the welcome page shows every block type. View > Preview follows the editor is now off by default, for smoother scrolling |
+| **v1.2.0** | A Markdown editor first: a config, script or `.txt` opens as a new Markdown note, the config in a code block tagged with its language (guessed from the extension, or from the text for a `.txt`), so you can write notes around it and change the tag in the editor. Save writes a separate `.md` next to it - the config file is never changed ("config mode" from v1.0 is gone, so is the comment-style publish note). The preview is display only. A selection stays highlighted while a toolbar menu is open. With the cursor in a code block, the ``` list changes its tag and Clear removes its fences. Spell check in the editor (right-click for suggestions, Add to dictionary, Ignore) and a document map on the editor's right edge. `theme.toml` moved to your settings folder and is only made when you save colors, so the app never writes next to the .exe |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
@@ -375,6 +401,10 @@ IPv4 addresses in the examples and tests are private RFC 1918 ranges
 ## Credits
 * **Concept, Design & Testing:** Ron Staples
 * **Built With:** Claude AI
+* **Spell check:** [spellbook](https://github.com/helix-editor/spellbook) (MPL-2.0) with the
+  en_US Hunspell dictionary from [SCOWL](http://wordlist.aspell.net/) via
+  [wooorm/dictionaries](https://github.com/wooorm/dictionaries) - see
+  [assets/dict/license](assets/dict/license)
 
 
 ## License

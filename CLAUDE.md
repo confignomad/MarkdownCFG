@@ -13,7 +13,8 @@ live preview on the right, highlighting for ` ```cisco `, ` ```junos ` and ` ```
   Formerly "md-reader" (settings are copied over from the old name on first run).
 
 - **Stack:** Rust (edition 2024), egui/eframe 0.37 with the `glow` renderer,
-  egui_commonmark, rfd, serde + toml, image; build-only: winresource (MIT, Windows)
+  egui_commonmark, rfd, serde + toml, image, spellbook (MPL-2.0, spell check - file-level
+  copyleft, use it unchanged); build-only: winresource (MIT, Windows)
 - **Targets:** Windows and Linux (macOS low priority)
 - **Goals:** small .exe, low RAM, fast startup, few dependencies. Ron is learning
   Rust: comment the code so it can be followed line by line.
@@ -41,16 +42,18 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
   First draft date (About box): Sunday, November 29, 2026.
 - `cisco` is one tag for IOS, IOS-XE, NX-OS and ASA. Keep it KISS.
 - Example addresses: RFC 1918 for IPv4, `2001:db8::/32` for IPv6 only.
-- Highlight colors live in `theme.toml` next to the exe (created on first run,
-  git-ignored). Zoom and window size are saved by eframe persistence.
+- Highlight colors live in `theme.toml` in the per-user settings folder
+  (`eframe::storage_dir(APP_ID)`, Windows `%APPDATA%\MarkdownCFG\data`) since v1.2 - never
+  next to the exe, so it runs from read-only folders. Not created until colors are saved
+  (or Edit theme.toml); built-in defaults until then. A v1.1 file next to the exe is
+  copied over once (`Theme::load`), the original left alone. Zoom and window size are saved by eframe persistence.
 - Toolbar actions are pure functions in `src/format.rs` with tests; egui
   plumbing stays in `src/editor.rs`. Editor highlighting lives in `src/md_style.rs`.
 - Publish check (`src/publish.rs`): generic rules only (public IPs, AS numbers, secrets,
   the hostname/domain a config sets). Never put work- or employer-specific terms in this
   public app. Its address rules mirror `..\_tools\prepush_check.py`; keep them in step.
   All stand-ins come from `Plans` (one per real value, same everywhere). Scrub
-  everything + note is ONE undo step. The note is a Markdown box or config comments
-  (`app::note_style`); JSON gets none.
+  everything + note is ONE undo step. The note is a Markdown Note box (`publish::with_note`).
 - Text size (`app.text_size`, View > Text size, status bar): editor sizes come from it
   (`editor::code_size`, heading multipliers); the preview sets its own `ui` text styles
   and text color in `preview::use_text_size`, never the global style. Keep the two panes
@@ -68,11 +71,27 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
   `[code_light]` was dropped). Title bar/border are derived from `background`.
 - Code block indent is display-only (preview `CODE_INDENT`, editor `CODE_INDENT` as
   LayoutJob leading space). Never indent fences in the text: 4+ spaces breaks them.
-- Non-Markdown files (`file_ops::doc_kind`, by extension: .cisco-ios/.cfg/.conf ->
-  cisco, .junos, .sh, .yml/.json, .txt/.log plain) are `DocKind::Code`: the editor is
-  one terminal (no Markdown styling, no bands), the preview is one block
-  (`preview::show_code`), the outline is empty. Never run Markdown rules on a config.
-- Every fenced block is drawn as a terminal block; cisco/junos/bash get colors,
+- It's a Markdown editor (v1.2, Ron's call): only .md files are ever written. Any other
+  file opens as a new note (`app.source` = the original, `path` = None until saved):
+  `file_ops::as_note` wraps it in one fence tagged by `file_ops::fence_tag` (extension,
+  or `file_ops::sniff` on the text for .txt / no extension; prose .txt comes in as is,
+  .log and unknown extensions get a plain fence). Save suggests `note_path` (same name,
+  .md) with a dialog title saying the original isn't changed; `save_to` refuses any
+  non-.md target except theme.toml. No config mode, no language picker: the tag in the
+  editor is the language. The preview is display only - never put editing in it.
+- Toolbar menus take the keyboard and egui stops drawing the selection: while a popup
+  is open, `editor::show` paints `kept_selection` (app's `last_selection`) into a copy
+  of the galley (`paint_text_selection`).
+- Spell check (`src/spell.rs`): en_US Hunspell dictionary in assets/dict (SCOWL, built
+  in with include_str!, loaded on a background thread at startup). Prose only - `words()`
+  skips code, links, URLs, tags and technical-looking tokens; `TECH_WORDS` must stay
+  sorted (a test checks). Added words are saved in eframe storage ("spell_words"), not
+  a file. The editor paints the wavy lines (`editor::spell_lines`, visible rows only)
+  and puts suggestions at the top of the right-click menu (`look.spell_hit`).
+- Document map (`editor::document_map`): rows come from the galley (`map_rows`, built
+  with the cached galley), so the map lines up with wrapping and heading sizes. A click
+  sets `look.map_jump`, applied as the scroll offset next frame.
+- Every fenced block is drawn as a terminal block; the known languages get colors,
   other languages plain text. The editor paints its own background + code bands into
   a reserved shape slot under the TextEdit (`editor::code_bands`).
 - Text edits made by the app (toolbar, Replace) go through `record_edit` in app.rs
@@ -141,7 +160,11 @@ keep it updated with each release.
   {# #} can span lines). .j2 notes are written as {# #} so they never render into a
   config. The publish check also reads `password = "..."` / `password: ...` in code.
   View > Preview follows the editor is now off by default (smoother scrolling; a saved
-  choice still wins). HTML/PDF export is dropped for now (Ron's call). Nothing scheduled after v1.1.
+  choice still wins). HTML/PDF export is dropped for now (Ron's call).
+- v1.2.0: Markdown editor first - configs open as notes in a tagged fence, only .md is
+  saved, config mode / language picker / comment-style notes removed, preview display
+  only, selection stays painted while a toolbar menu is open, ``` retags / Clear unfences
+  the block the cursor is in, spell check, document map. Nothing scheduled after it.
 - No colour/highlight feature: Markdown has no syntax for it, and egui_commonmark
   renders inline HTML as plain text (only block HTML gets render_html_fn), so
   <mark> would show its tags in our own preview. Tried and dropped, v0.9.

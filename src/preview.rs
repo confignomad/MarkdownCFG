@@ -454,24 +454,6 @@ fn is_definition(line: &str) -> bool {
     }
 }
 
-/// Preview of a config file (not Markdown): the whole file as one terminal
-/// block, line for line, colored as `lang` (plain text if None).
-/// Markdown rules don't apply, so `!` lines stay lines and a row of
-/// dashes doesn't turn the text above it into a heading.
-pub fn show_code(ui: &mut egui::Ui, text: &str, lang: Option<Lang>, theme: &Theme, scroll_top: bool, text_size: f32) {
-    use_text_size(ui, text_size, theme.dark);
-    let mut area = egui::ScrollArea::vertical().id_salt("preview");
-    if scroll_top {
-        area = area.vertical_scroll_offset(0.0);
-    }
-    area.auto_shrink(false)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-        .show(ui, |ui| {
-            let tag = lang.map_or("text", Lang::label);
-            code_block(ui, text, lang, tag, theme, 0);
-        });
-}
-
 /// How far code blocks are pushed in from the left: about one tab
 /// (4 characters of 13 px monospace). Only the display is indented;
 /// the Markdown text itself stays standard.

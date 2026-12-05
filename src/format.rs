@@ -176,9 +176,17 @@ pub fn table_from_selection(text: &str, sel: Range<usize>) -> Edit {
     Edit { text: out, selection: cursor..cursor }
 }
 
-/// Wrap the selection in a fenced code block: ```tag ... ```
-/// With nothing selected, insert an empty block with the cursor inside.
+/// The ``` button.
+///
+/// - Cursor or selection in a code block (its fence lines included): change
+///   that block's tag - "plain" ("") takes the tag off. A new fence is NOT
+///   put inside the block.
+/// - Otherwise: wrap the selection in a fenced code block, ```tag ... ```.
+///   With nothing selected, insert an empty block with the cursor inside.
 pub fn fence(text: &str, sel: Range<usize>, tag: &str) -> Edit {
+    if let Some(block) = block_at(text, sel.start) {
+        return retag(text, block, tag, sel);
+    }
     let (start, end) = (sel.start, sel.end);
     let before = if start == 0 || text[..start].ends_with('\n') { "" } else { "\n" };
     let body = text[start..end].trim_end_matches('\n');
@@ -188,6 +196,59 @@ pub fn fence(text: &str, sel: Range<usize>, tag: &str) -> Edit {
     let out = format!("{}{open}{body}{close}{}", &text[..start], &text[end..]);
     let body_start = start + open.len();
     Edit { text: out, selection: body_start..body_start + body.len() }
+}
+
+/// The fenced code block that `pos` is in, from the start of its opening
+/// fence line to the end of its closing one. A cursor just after a block's
+/// last line break is on the next line, outside it.
+fn block_at(text: &str, pos: usize) -> Option<Range<usize>> {
+    crate::md_style::code_blocks(text)
+        .into_iter()
+        .find(|b| b.start <= pos && (pos < b.end || (pos == b.end && !text[..pos].ends_with('\n'))))
+}
+
+/// Give a block's opening fence a new tag (or none). The selection moves
+/// with the text after it.
+fn retag(text: &str, block: Range<usize>, tag: &str, sel: Range<usize>) -> Edit {
+    let line_end = text[block.start..].find('\n').map_or(text.len(), |i| block.start + i);
+    let line = &text[block.start..line_end];
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    let fence_char = line[indent..].chars().next().unwrap_or('`');
+    let run = line[indent..].len() - line[indent..].trim_start_matches(fence_char).len();
+    let tag_start = block.start + indent + run; // where the old tag begins
+    let out = format!("{}{tag}{}", &text[..tag_start], &text[line_end..]);
+    // Positions after the fence line shift by how much longer the tag got;
+    // a position inside the old tag goes to the end of the new one.
+    let moved = |p: usize| {
+        if p >= line_end {
+            p + tag.len() + tag_start - line_end
+        } else if p > tag_start {
+            tag_start + tag.len()
+        } else {
+            p
+        }
+    };
+    Edit { text: out, selection: moved(sel.start)..moved(sel.end) }
+}
+
+/// Take the fence lines off a code block, keeping what's inside.
+fn unfence(text: &str, block: Range<usize>) -> Edit {
+    let content = &text[block.clone()];
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let open_len = lines.first().map_or(0, |l| l.len());
+    // The closing fence, if the block has one (an unclosed block runs to
+    // the end of the text).
+    let is_fence = |l: &str| {
+        let t = l.trim();
+        t.len() >= 3 && (t.chars().all(|c| c == '`') || t.chars().all(|c| c == '~'))
+    };
+    let close_len = match lines.last() {
+        Some(last) if lines.len() > 1 && is_fence(last) => last.len(),
+        _ => 0,
+    };
+    let body = &content[open_len..content.len() - close_len];
+    let out = format!("{}{body}{}", &text[..block.start], &text[block.end..]);
+    Edit { text: out, selection: block.start..block.start + body.len() }
 }
 
 /// Bullet list button ("- "). See `list` for how it works.
@@ -470,6 +531,10 @@ pub fn callout(text: &str, sel: Range<usize>, kind: &str) -> Edit {
 /// Underscores inside words are left alone, so names like
 /// `ip_address` or `MGMT_VLAN` survive.
 pub fn clear_format(text: &str, sel: Range<usize>) -> Edit {
+    // In a code block: Clear takes the block's fences off.
+    if let Some(block) = block_at(text, sel.start) {
+        return unfence(text, block);
+    }
     let (mut start, mut end) = (sel.start, sel.end);
 
     // Nothing selected: take the whole word (up to spaces) around the cursor.
@@ -536,6 +601,20 @@ pub fn image(text: &str, sel: Range<usize>, default_alt: &str, path: &str) -> Ed
 // They only differ for non-ASCII text (é, ü, emoji ...), but they must be
 // converted or a cut could land in the middle of a character.
 // ---------------------------------------------------------------------
+
+/// A whole config as one Markdown code block: how a config file opens
+/// (as a new note), so there's room to write notes above and below it. The fence is longer than any run of
+/// backticks starting a line inside, so nothing in the config can close it.
+pub fn fence_whole(text: &str, tag: &str) -> String {
+    let longest = text
+        .lines()
+        .map(|line| line.trim_start().len() - line.trim_start().trim_start_matches('`').len())
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    let newline = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    format!("{fence}{tag}\n{text}{newline}{fence}\n")
+}
 
 pub fn char_to_byte(text: &str, char_index: usize) -> usize {
     text.char_indices().nth(char_index).map_or(text.len(), |(b, _)| b)
@@ -775,5 +854,51 @@ mod tests {
         assert_eq!(char_to_byte(t, 2), 3); // 'é' is 2 bytes
         assert_eq!(byte_to_char(t, 3), 2);
         assert_eq!(char_to_byte(t, 99), t.len());
+    }
+
+    #[test]
+    fn whole_document_in_a_fence() {
+        assert_eq!(fence_whole("hostname R1\n!\nend\n", "cisco"), "```cisco\nhostname R1\n!\nend\n```\n");
+        // No newline at the end: one is added before the closing fence.
+        assert_eq!(fence_whole("x", ""), "```\nx\n```\n");
+        // Backticks inside: the fence grows so they can't close it.
+        assert!(fence_whole("```\ninside\n", "text").starts_with("````text\n"));
+    }
+
+    #[test]
+    fn fence_button_retags_the_block_it_is_in() {
+        let t = "intro\n\n```cisco\nhostname R1\n```\n\nafter\n";
+        let open = t.find("```cisco").unwrap();
+        // Cursor on the fence line, in the body, or a selection of the
+        // fence line: all change the tag. Nothing is nested.
+        for sel in [open + 4..open + 4, open + 12..open + 12, open..open + 8] {
+            let out = fence(t, sel, "bash");
+            assert_eq!(out.text, "intro\n\n```bash\nhostname R1\n```\n\nafter\n");
+        }
+        // The selection moves with the text: still on "hostname".
+        let body = t.find("hostname").unwrap();
+        let out = fence(t, body..body + 8, "yaml");
+        assert_eq!(&out.text[out.selection.clone()], "hostname");
+        // Plain takes the tag off; tildes and longer fences are kept.
+        assert_eq!(fence(t, body..body, "").text, "intro\n\n```\nhostname R1\n```\n\nafter\n");
+        assert_eq!(fence("~~~~cisco\nx\n~~~~\n", 11..11, "junos").text, "~~~~junos\nx\n~~~~\n");
+        // Outside any block: wraps as before.
+        assert_eq!(fence(t, 0..5, "cisco").text, "```cisco\nintro\n```\n\n```cisco\nhostname R1\n```\n\nafter\n");
+        // Just after the closing fence's line break is outside the block.
+        let after = t.find("\nafter").unwrap();
+        assert!(fence(t, after..after, "bash").text.contains("```cisco\nhostname R1"));
+    }
+
+    #[test]
+    fn clear_takes_the_fences_off() {
+        let t = "intro\n```cisco\nhostname R1\n!\n```\nafter\n";
+        let body = t.find("hostname").unwrap();
+        let out = clear_format(t, body..body);
+        assert_eq!(out.text, "intro\nhostname R1\n!\nafter\n");
+        assert_eq!(&out.text[out.selection], "hostname R1\n!\n");
+        // An unclosed block: just the opening fence goes.
+        assert_eq!(clear_format("```bash\nls\n", 9..9).text, "ls\n");
+        // Outside a block, Clear still clears inline marks.
+        assert_eq!(clear_format("**bold**", 2..6).text, "bold");
     }
 }

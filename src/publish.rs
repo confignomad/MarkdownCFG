@@ -70,8 +70,8 @@ pub fn scan(text: &str) -> Vec<Finding> {
     scan_doc(text, false)
 }
 
-/// Scan the whole document. `all_code`: the file is a config, not Markdown
-/// (a .cisco-ios, .cfg, .sh ... file), so every line is read as config.
+/// Scan the whole document. `all_code`: read every line as config, as if
+/// the whole text were one code block (the tests use it for config snippets).
 pub fn scan_doc(text: &str, all_code: bool) -> Vec<Finding> {
     // Secrets are looked for more widely inside code blocks (configs).
     let blocks = if all_code { Vec::new() } else { md_style::code_blocks(text) };
@@ -497,33 +497,9 @@ pub fn note() -> String {
     out
 }
 
-/// The note as comment lines for a config file, e.g. "! " for Cisco or
-/// "# " for Junos, bash and YAML.
-pub fn note_as_comments(comment: &str) -> String {
-    // A Jinja template gets {# ... #} comments: they never end up in the
-    // config the template renders.
-    let jinja = comment.starts_with("{#");
-    let close = if jinja { " #}" } else { "" };
-    let mut out = format!("{comment}{NOTE_TITLE} {}{close}\n", NOTE_LINES[0]);
-    for line in &NOTE_LINES[1..] {
-        out.push_str(&format!("{comment}{line}{close}\n"));
-    }
-    if !jinja {
-        out.push_str(comment.trim_end()); // a bare "!" / "#" line to close it off
-        out.push('\n');
-    }
-    out
-}
-
 /// Does the document already have the note (from this or an older version)?
 fn has_note(text: &str) -> bool {
     text.contains(NOTE_TITLE) || text.contains(OLD_NOTE_TITLE)
-}
-
-/// A config file with the note added as comments at the very top.
-/// None if it already has it.
-pub fn with_comment_note(text: &str, comment: &str) -> Option<String> {
-    (!has_note(text)).then(|| format!("{}{text}", note_as_comments(comment)))
 }
 
 /// The document with the note added, and where the note now starts.
@@ -807,9 +783,7 @@ impl Default for PublishWindow {
 
 impl PublishWindow {
     /// Draw the window. `findings` = a fresh scan of the document.
-    /// `can_note`: the document can take the note (a JSON file can't: JSON
-    /// has no comments).
-    pub fn show(&mut self, ctx: &egui::Context, text: &str, findings: &[Finding], can_note: bool) -> Option<PublishAction> {
+    pub fn show(&mut self, ctx: &egui::Context, text: &str, findings: &[Finding]) -> Option<PublishAction> {
         if !self.open {
             return None;
         }
@@ -835,12 +809,10 @@ impl PublishWindow {
                         "Clean: no public addresses, hostnames, domains, SNMP location/contact or secrets found.",
                     );
                     ui.weak("Private, CGNAT, loopback, link-local, documentation addresses and masks are fine.");
-                    if can_note {
-                        // Greyed out once the note is in: one is enough.
-                        let label = if noted { "Note added" } else { "Add the \"scrubbed\" note" };
-                        if ui.add_enabled(!noted, egui::Button::new(label)).clicked() {
-                            action = Some(PublishAction::InsertNote);
-                        }
+                    // Greyed out once the note is in: one is enough.
+                    let label = if noted { "Note added" } else { "Add the \"scrubbed\" note" };
+                    if ui.add_enabled(!noted, egui::Button::new(label)).clicked() {
+                        action = Some(PublishAction::InsertNote);
                     }
                     return;
                 }
@@ -901,15 +873,12 @@ impl PublishWindow {
                 ui.horizontal(|ui| {
                     let scrub = egui::Button::new(egui::RichText::new("Scrub everything").strong());
                     if ui.add(scrub).on_hover_text("Replace everything in the list in one go (Ctrl+Z undoes it)").clicked() {
-                        action = Some(PublishAction::ScrubAll { note: *add_note && can_note && !noted });
+                        action = Some(PublishAction::ScrubAll { note: *add_note && !noted });
                     }
                     // Greyed out once the note is in: one is enough.
                     let label = if noted { "Note already added" } else { "Add a note saying what was scrubbed" };
-                    ui.add_enabled(can_note && !noted, egui::Checkbox::new(add_note, label))
-                        .on_hover_text(
-                            "A Note box at the top (Markdown) or comment lines (config files), listing what \
-                             was replaced and the RFCs behind the example values",
-                        );
+                    ui.add_enabled(!noted, egui::Checkbox::new(add_note, label))
+                        .on_hover_text("A Note box at the top, listing what was replaced and the RFCs behind the example values");
                 });
                 if plans.v4_networks() > DOC_NETS.len() {
                     ui.colored_label(
@@ -1250,17 +1219,5 @@ mod tests {
     fn snmp_words_in_a_sentence_are_not_flagged() {
         // In Markdown text, outside a code block.
         assert!(scan_doc("The location \"Bldg 4\" is in the notes.\n", false).is_empty());
-    }
-
-    #[test]
-    fn note_as_config_comments() {
-        let t = "hostname EXAMPLE-SW01\n";
-        let out = with_comment_note(t, "! ").unwrap();
-        assert!(out.starts_with("! Scrubbed for publishing."), "{out}");
-        assert!(out.lines().take_while(|l| *l != "hostname EXAMPLE-SW01").all(|l| l.starts_with('!')), "{out}");
-        assert!(out.ends_with(t));
-        assert!(with_comment_note(&out, "! ").is_none()); // not twice
-        // The note itself isn't flagged by the check.
-        assert!(scan_doc(&out, true).is_empty(), "{out}");
     }
 }

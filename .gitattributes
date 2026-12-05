@@ -1,0 +1,3 @@
+# The spelling dictionary is built into the .exe byte for byte: keep it
+# exactly as downloaded (LF line endings), whatever core.autocrlf says.
+assets/dict/* -text
