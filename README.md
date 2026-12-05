@@ -4,7 +4,8 @@ First draft: Sunday, November 29, 2026
 
 A lightweight Markdown reader/editor for network engineers.
 Editor on the left, live preview on the right, with syntax highlighting
-for Cisco, Junos, Bash, YAML, JSON and pasted `show` output. Open a config
+for Cisco, Junos, Bash, Python, Jinja, YAML, JSON and pasted `show` output, spell
+check, and tables you can line up left, center or right. Open a config
 (`.cisco-ios`, `.cfg`, `.txt`, `.sh` ...) and it becomes a Markdown note with the
 config in a tagged code block - the config file itself is never changed.
 
@@ -34,6 +35,13 @@ Ready-made builds come from GitHub, so you don't need Rust installed:
 
 The Windows `.exe` has the C runtime built in, so it starts on a PC with no
 Visual C++ Redistributable installed - the build checks that every time.
+
+**The `.exe` isn't code-signed yet**, so Windows SmartScreen shows an "unrecognized
+app" / unknown publisher warning the first time you run it. Choose **More info > Run
+anyway** if your PC allows it. On a work PC with stricter controls (Smart App Control,
+AppLocker / WDAC, Defender ASR rules), ask IT to allow it rather than working around a
+block. Every build is made by GitHub Actions from the source in this repo; you can see
+the run for each release in the Actions tab.
 
 ## Features (v1.3.0)
 
@@ -87,10 +95,11 @@ Visual C++ Redistributable installed - the build checks that every time.
   Editor · Split · Preview buttons at the top right, the View menu, or Ctrl+1 / 2 / 3
   (remembered). In Preview only, editing shortcuts are off and Ctrl+F goes back to Split.
 - **Editor highlights Markdown as you type:** larger headings, dimmed `**` / `#` markers,
-  colored links and list bullets, and cisco/junos blocks in their config colors.
+  colored links and list bullets, and code blocks in their language's colors.
   View > Monospace editor font switches all text to monospace (remembered).
 - **Formatting toolbar:** **B**old, *I*talic, ~~S~~trikethrough, `<>` inline code,
-  **Aa** heading sizes, **```** code fence (bash / cisco / junos / plain), **—** horizontal
+  **Aa** heading sizes, **```** code fence (bash, cisco, jinja, json, junos, python, show,
+  yaml or plain, A-Z), **—** horizontal
   line, **Break** (ends the line with `\` so the next line starts on a new line; also
   Shift+Enter), **List** (bullets, numbered with nested lists counting separately, or checkboxes:
   type an `x` in the brackets to tick one), **Table** (a port table or IP plan template,
@@ -122,7 +131,7 @@ Visual C++ Redistributable installed - the build checks that every time.
   the config itself is never written to. A `.txt` could be anything, so its text decides
   the tag: a Cisco config is cisco, `set` lines junos, a `R1#show ...` paste show output;
   a `.txt` of plain notes opens as it is. The one exception is `theme.toml`
-  (View > Edit colors), which is saved in place.
+  (View > Edit theme.toml), which is saved in place, in your settings folder.
 - **Terminal-style code blocks:** fenced blocks are drawn one tab in, on a near-black
   background with a title bar (the language and a Copy button), in both the editor and the
   preview, and in both the dark and light theme. Only the display is indented: the file
@@ -134,8 +143,11 @@ Visual C++ Redistributable installed - the build checks that every time.
   ` ```jinja ` (`jinja2`, `j2`) for config templates: the Cisco config is colored as
   usual and the Jinja tags on top of it, `{{ variables }}`, `{% for %}` / `{% if %}` and
   `{# comments #}` (also over several lines). Any other language still gets the block,
-  in plain text.
-- **Right-click menu** in the editor: Cut, Copy, Paste, Select all, and for Markdown
+  in plain text. ` ```cisco ` covers IOS, IOS-XE, NX-OS and ASA; ` ```junos ` both set
+  style and brace style; ` ```bash ` (also `sh`, `shell`) keywords, commands,
+  `$VARIABLES`, "strings", `--flags` and comments.
+- **Right-click menu** in the editor: on a misspelled word, spelling suggestions,
+  Add to dictionary and Ignore first; then Cut, Copy, Paste, Select all, and for Markdown
   Bold, Italic, Strikethrough, Inline code, Link, Line break and Clear formatting, acting
   on the selection. Right-clicking keeps your selection (the text box alone would move
   the cursor to the click). Cut can be undone with Ctrl+Z.
@@ -154,15 +166,13 @@ Visual C++ Redistributable installed - the build checks that every time.
   panes. Menus and buttons keep their size.
 - **Zoom** the whole window: Ctrl + (or Ctrl =), Ctrl -, Ctrl 0 to reset, or the View menu.
   Remembered between runs, along with the window size.
-- **Tables, task lists and strikethrough** in the preview
+- **Tables** (columns lined up left, center or right), **task lists and strikethrough**
+  in the preview
 - **Unsaved-changes warning** before New, Open, Open Recent, Edit theme.toml, Quit or closing the window
 - **ⓘ About window** (top right): credits, version, Rust version, GitHub link,
   libraries and their licenses, keyboard shortcuts, and the MIT license
 - **App icon** on the window, taskbar and the .exe
 - Headings, **bold**, *italic*, bulleted and numbered lists, links, local images
-- ` ```cisco ` blocks: IOS, IOS-XE, NX-OS and ASA
-- ` ```junos ` blocks: set style and brace style
-- ` ```bash ` blocks (also `sh`, `shell`): keywords, commands, `$VARIABLES`, "strings", `--flags`, comments
 - ` ```show ` blocks (also `output`) for pasted command output: the prompt and command stand
   out, interfaces and addresses are colored, and status words too: up / connected /
   established / FULL in the permit color, down / notconnect / err-disabled /
@@ -283,8 +293,8 @@ darker terminal black. A `[code_light]` section from v0.5 is no longer used; you
 delete it.
 
 **Coloring one specific word:** add a line with that word to the `[code]` section.
-It overrides the category color wherever that word appears in cisco, junos and bash
-blocks (any upper/lower case):
+It overrides the category color wherever that word appears in a colored code block
+(any upper/lower case; not in comments):
 
 ```toml
 shutdown = "#F44747"
@@ -416,40 +426,35 @@ examples/welcome.md  shown at startup when no file is open
 | **v1.2.0** | A Markdown editor first: a config, script or `.txt` opens as a new Markdown note, the config in a code block tagged with its language (guessed from the extension, or from the text for a `.txt`), so you can write notes around it and change the tag in the editor. Save writes a separate `.md` next to it - the config file is never changed ("config mode" from v1.0 is gone, so is the comment-style publish note). The preview is display only. A selection stays highlighted while a toolbar menu is open. With the cursor in a code block, the ``` list changes its tag and Clear removes its fences. Spell check in the editor (right-click for suggestions, Add to dictionary, Ignore) and a document map on the editor's right edge. `theme.toml` moved to your settings folder and is only made when you save colors, so the app never writes next to the .exe |
 | **v1.3.0** | Table > Align column > Left / Center / Right: lines up the column the cursor is in, or every column you select (select the whole table to align them all). The preview now draws tables itself, so the alignment shows at once - egui_commonmark ignores it. Table > From selection keeps a quoted CSV cell with a comma in it (`"Preferred contact, email"`) as one cell. The About box shows the app's logo, and its Libraries tab lists spellbook. README: what the app writes and where, why TOML, and every dependency with its license |
 
-Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
-
 ### Planned
 
 **Next:** nothing scheduled yet.
 
-**Ideas:** smart paste (a pasted config or `show` output lands in a tagged code block),
-` ```diff ` blocks (`+` lines green, `-` lines red, for `show | compare` /
-`show archive config differences` output), change-plan templates.
+**Ideas:**
+- Smart paste: a pasted config or `show` output lands in a code block already tagged
+- ` ```diff ` blocks: `+` lines green, `-` lines red, for `show | compare` /
+  `show archive config differences` output
+- Change-plan templates: Purpose, Pre-checks, Change, Verification, Rollback
+- Remember where you were in each file
+- Code signing, so Windows stops warning about an unknown publisher
 
-**Not planned, but measured:** faster editing in a long file. Every keystroke
-lays the whole document out
-  again: about 27 ms on a 4,000-line file. Almost none of that is this app's
-  own work - with the font held the same, a file with no Markdown at all costs
-  about as much as one with 480 code blocks (1.00s against 1.07s for 40
-  keystrokes), so the Markdown styling is roughly 7% of it. The rest is egui
-  laying out every line, on screen or not, so the fix is for the editor to lay
-  out only the lines you can see - which egui's text box doesn't do.
+**Not planned, but measured:** faster editing in a long file. Every keystroke lays the
+whole document out again: about 27 ms on a 4,000-line file. Almost none of that is this
+app's own work - with the font held the same, a file with no Markdown at all costs about
+as much as one with 480 code blocks (1.00s against 1.07s for 40 keystrokes), so the
+Markdown styling is roughly 7% of it. The rest is egui laying out every line, on screen
+or not, so the fix is for the editor to lay out only the lines you can see - which
+egui's text box doesn't do.
 
 > **Tip for very long files:** View > Monospace editor font is cheaper than the
 > proportional one - 1.00s against 1.17s for the same 40 keystrokes - because
 > proportional text takes more work to shape.
 
-**Known limitation:** the preview draws the document in pieces, one per
-cisco/junos/bash block, so text that carries on in a list item *after* a block
-comes out at the left margin instead of under the bullet, and so does a list
-nested after one. Markdown has no way to say "carry on with the previous item",
-so this needs a code-block hook in egui_commonmark, which 0.26 doesn't have.
-(Scrolling in step and skipping off-screen pieces turned out not to need it:
-the preview measures where each piece lands and works from that.)
-
-**Later / maybe**
-- Spell check
-- Remember where you were in each file
+**Known limitation:** the preview draws the document in pieces - the Markdown between
+them, each code block, and each table - so text that carries on in a list item *after* a
+code block comes out at the left margin instead of under the bullet, and so does a list
+nested after one. Markdown has no way to say "carry on with the previous item", so this
+needs a code-block hook in egui_commonmark, which 0.26 doesn't have.
 
 ## Note on example addresses
 
