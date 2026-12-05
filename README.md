@@ -384,7 +384,8 @@ src/about.rs      ⓘ About window (About / Libraries / Shortcuts / License tabs
 build.rs          captures Rust + library versions for About; embeds the .exe icon
 .cargo/config.toml  Windows: builds the C runtime into the .exe (standalone)
 .github/workflows/build.yml  builds the Windows and Linux downloads on GitHub
-assets/           app icon (icon.ico, PNGs, SVG masters) and the screenshot
+assets/           app icon (icon.ico, PNGs, SVG masters; icon-256.png is also the logo in
+                  the About box) and the screenshot
 examples/welcome.md  shown at startup when no file is open
 ```
 

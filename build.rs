@@ -8,7 +8,7 @@ use std::process::Command;
 
 /// The libraries shown on the About > Libraries tab.
 const LIBRARIES: &[&str] = &[
-    "eframe", "egui", "egui_commonmark", "pulldown-cmark", "rfd", "serde", "toml", "image",
+    "eframe", "egui", "egui_commonmark", "pulldown-cmark", "rfd", "serde", "toml", "image", "spellbook",
 ];
 
 fn main() {

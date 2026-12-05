@@ -27,7 +27,14 @@ const LIBRARIES: &[(&str, &str, &str)] = &[
     ("serde", "Reading settings", "MIT / Apache-2.0"),
     ("toml", "Settings file format", "MIT / Apache-2.0"),
     ("image", "PNG / JPEG / GIF images", "MIT / Apache-2.0"),
+    ("spellbook", "Spell check", "MPL-2.0"),
 ];
+
+/// The app's logo for the About tab: the 256 px icon, shown at half that
+/// so it's sharp on high-DPI screens. Built into the program.
+const LOGO: &[u8] = include_bytes!("../assets/icon-256.png");
+/// How big the logo is drawn, in points.
+const LOGO_SIZE: f32 = 128.0;
 
 /// Keyboard shortcuts: (keys, action).
 const SHORTCUTS: &[(&str, &str)] = &[
@@ -154,6 +161,20 @@ fn about_tab(ui: &mut egui::Ui) {
         ui.label("A Markdown reader/editor for network engineers");
     });
     ui.add_space(12.0);
+    // The details on the left, the logo in the lower right.
+    ui.horizontal(|ui| {
+        ui.vertical(details);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
+            ui.add(
+                egui::Image::from_bytes("bytes://icon-256.png", LOGO)
+                    .fit_to_exact_size(egui::vec2(LOGO_SIZE, LOGO_SIZE)),
+            );
+        });
+    });
+}
+
+/// The About tab's table: who, when, which version.
+fn details(ui: &mut egui::Ui) {
     egui::Grid::new("about_grid").num_columns(2).spacing([20.0, 8.0]).show(ui, |ui| {
         let row = |ui: &mut egui::Ui, k: &str, v: &str| {
             ui.strong(k);
