@@ -173,7 +173,9 @@ keep it updated with each release.
 - v1.2.0: Markdown editor first - configs open as notes in a tagged fence, only .md is
   saved, config mode / language picker / comment-style notes removed, preview display
   only, selection stays painted while a toolbar menu is open, ``` retags / Clear unfences
-  the block the cursor is in, spell check, document map. Nothing scheduled after it.
+  the block the cursor is in, spell check, document map.
+- v1.3.0: Table > Align column (preview draws tables itself), quoted CSV cells, About box
+  logo, README transparency sections. Nothing scheduled after it; ideas in the README.
 - No colour/highlight feature: Markdown has no syntax for it, and egui_commonmark
   renders inline HTML as plain text (only block HTML gets render_html_fn), so
   <mark> would show its tags in our own preview. Tried and dropped, v0.9.

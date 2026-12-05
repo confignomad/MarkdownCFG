@@ -35,7 +35,7 @@ Ready-made builds come from GitHub, so you don't need Rust installed:
 The Windows `.exe` has the C runtime built in, so it starts on a PC with no
 Visual C++ Redistributable installed - the build checks that every time.
 
-## Features (v1.2.0)
+## Features (v1.3.0)
 
 - **Publish check** (Tools menu, Ctrl+Shift+P): before you share a document, lists every
   public IPv4 and IPv6 address and every password or secret (enable secret, username ...
@@ -414,14 +414,13 @@ examples/welcome.md  shown at startup when no file is open
 | **v1.0.0** | First stable release. Config files (`.cisco-ios`, `.cfg`, `.conf`, `.junos`, `.sh`, `.yml`, `.json`, `.txt`) open as configs, line for line, instead of being read as Markdown. Publish check: hostnames and domains (everywhere they appear), SNMP location/contact and secrets are replaced with placeholders; **Scrub everything** and a "Scrubbed for publishing" note. Text size: the same in the editor and preview, adjustable (View > Text size, status bar). Right-click menu: Cut, Copy, Paste, Select all, formatting. **Break** button and Shift+Enter for line breaks every reader shows. Fixes: stray `^M` (`\r`) at line ends, a BOM hiding the first heading |
 | **v1.1.0** | ` ```python ` blocks (docstrings and triple-quoted strings across lines) and ` ```jinja ` templates (Cisco colors with the `{{ }}`, `{% %}` and `{# #}` tags on top); `.py` and `.j2` / `.jinja` files open as code, and a publish note in a template is a `{# #}` comment so it never ends up in a rendered config. The publish check also finds `password = "..."` and `api_token: ...` in code. The ` ``` ` list is A-Z, and the welcome page shows every block type. View > Preview follows the editor is now off by default, for smoother scrolling |
 | **v1.2.0** | A Markdown editor first: a config, script or `.txt` opens as a new Markdown note, the config in a code block tagged with its language (guessed from the extension, or from the text for a `.txt`), so you can write notes around it and change the tag in the editor. Save writes a separate `.md` next to it - the config file is never changed ("config mode" from v1.0 is gone, so is the comment-style publish note). The preview is display only. A selection stays highlighted while a toolbar menu is open. With the cursor in a code block, the ``` list changes its tag and Clear removes its fences. Spell check in the editor (right-click for suggestions, Add to dictionary, Ignore) and a document map on the editor's right edge. `theme.toml` moved to your settings folder and is only made when you save colors, so the app never writes next to the .exe |
+| **v1.3.0** | Table > Align column > Left / Center / Right: lines up the column the cursor is in, or every column you select (select the whole table to align them all). The preview now draws tables itself, so the alignment shows at once - egui_commonmark ignores it. Table > From selection keeps a quoted CSV cell with a comma in it (`"Preferred contact, email"`) as one cell. The About box shows the app's logo, and its Libraries tab lists spellbook. README: what the app writes and where, why TOML, and every dependency with its license |
 
 Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~strikethrough~~.
 
 ### Planned
 
-**Next (built, not yet released):** Table > Align column (left / center / right, drawn
-in the preview too), and Table > From selection keeps a quoted CSV cell with a comma in it
-as one cell.
+**Next:** nothing scheduled yet.
 
 **Ideas:** smart paste (a pasted config or `show` output lands in a tagged code block),
 ` ```diff ` blocks (`+` lines green, `-` lines red, for `show | compare` /
