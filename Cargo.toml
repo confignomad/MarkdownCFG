@@ -30,6 +30,10 @@ eframe = { version = "0.37", default-features = false, features = [
 
 # Renders Markdown into egui widgets (uses pulldown-cmark underneath).
 egui_commonmark = "0.26"
+# The Markdown parser egui_commonmark uses (already part of the build):
+# the preview reads table cells with it, to draw tables itself so a
+# column's left / center / right alignment shows. MIT.
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # egui_extras holds the image loaders; we register them at startup.
 egui_extras = { version = "0.37", features = ["image", "file"] }

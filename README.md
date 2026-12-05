@@ -94,7 +94,10 @@ Visual C++ Redistributable installed - the build checks that every time.
   line, **Break** (ends the line with `\` so the next line starts on a new line; also
   Shift+Enter), **List** (bullets, numbered with nested lists counting separately, or checkboxes:
   type an `x` in the brackets to tick one), **Table** (a port table or IP plan template,
-  or turn rows pasted from Excel or a CSV file into a table), **Quote** (a `>` quote, or a
+  or turn rows pasted from Excel or a CSV file into a table - a quoted CSV cell such as
+  `"Preferred contact, email"` stays one cell; **Align column > Left / Center / Right**
+  lines up the column the cursor is in, or every column you select - select the whole
+  table to align them all; the preview shows it at once), **Quote** (a `>` quote, or a
   Note / Tip / Important / Warning / Caution box), **Link**,
   **Image** (pick a file; saved as a relative path when it's in the same folder tree as your .md),
   and **Clear** (removes bold, italic, strikethrough and `code` from the selection, or from
@@ -206,6 +209,40 @@ Visual C++ Redistributable installed - the build checks that every time.
 | `string`    | bash: `"double"` and `'single'` quoted text               |
 | `flag`      | bash: `-c`, `--dry-run`                                   |
 
+## What Markdown CFG writes, and where
+
+Nothing is hidden. The app writes only these files, and only for you:
+
+| File | Where | When | What's in it |
+|---|---|---|---|
+| Your notes (`.md`) | Wherever you save them | Only when you save | Your text. A config you open is never written to: saving makes a separate `.md` |
+| `app.ron` | `%APPDATA%\MarkdownCFG\data\` (Linux: `~/.local/share/markdowncfg/`) | When the app closes, and every 30 seconds while it runs | Window size, zoom, text size, View choices, recent files, words you added to the spelling dictionary. RON (Rusty Object Notation) is the plain-text format eframe uses for this; you can open it in any text editor |
+| `theme.toml` | Same folder as `app.ron` | Only when you save colors (View > Colors > Save, or Edit theme.toml) | Your code-block colors, with comments explaining each one |
+
+Nothing is written next to the program, so it runs from `C:\Program Files`, a read-only
+share or a USB stick. It needs no admin rights, no installer and no registry entries, and
+it never connects to the internet: no updates, no telemetry. The only time anything
+leaves your PC is when you click a web link, which opens your browser. The spelling
+dictionary is built into the program. To remove every trace, delete the program and the
+settings folder above.
+
+### Why TOML?
+
+**TOML** stands for **Tom's Obvious, Minimal Language**. Tom Preston-Werner, a co-founder
+of GitHub, created it in 2013 as a settings format people can read and edit by hand. The
+specification is open (MIT licensed) at [toml.io](https://toml.io). Markdown CFG uses it
+for colors because:
+
+- it's plain text: `name = "value"` lines grouped under `[headings]`, like an INI file
+  but with exact rules
+- it allows `#` comments, so the file can explain each color (JSON can't)
+- it's the standard settings format in Rust: Rust's own project file, `Cargo.toml`, is TOML
+- reading and writing it takes one small, widely used library (`toml`, MIT / Apache-2.0)
+
+You never have to touch it: View > Colors does everything with a color picker. The file
+is there so you can see exactly what's stored, edit it by hand if you like, and copy your
+colors to another PC.
+
 ## Changing colors
 
 **The easy way:** View > Colors... opens a color picker for every category. Changes show
@@ -213,7 +250,7 @@ in the preview straight away; **Save** writes them to `theme.toml` (your comment
 word colors are kept), **Cancel** puts the old colors back.
 
 **By hand:** the colors file is `theme.toml` in your settings folder
-(`%APPDATA%\MarkdownCFG\data\` on Windows, `~/.local/share/MarkdownCFG/` on Linux). It
+(`%APPDATA%\MarkdownCFG\data\` on Windows, `~/.local/share/markdowncfg/` on Linux). It
 isn't there until you need it: until then the built-in colors are used. **Save** in
 View > Colors, or **Edit theme.toml**, creates it; the Colors window shows its path and
 has an **Open folder** button. (Up to v1.1 it sat next to the program; a file there is
@@ -302,6 +339,23 @@ The allow-list is in `deny.toml`. The one non-MIT-style entry is **MPL-2.0**, fo
 spell checker `spellbook`: MPL is file-level copyleft, so it only covers spellbook's own
 files (used unchanged from crates.io) and doesn't reach this MIT code.
 
+The libraries Markdown CFG uses directly (each brings a few of its own, all on the
+allow-list):
+
+| Library | What for | License |
+|---|---|---|
+| eframe / egui | The window and everything drawn in it | MIT or Apache-2.0 |
+| egui_commonmark | Draws the Markdown in the preview | MIT or Apache-2.0 |
+| pulldown-cmark | Reads Markdown inside table cells (the preview draws tables itself, so alignment shows) | MIT |
+| egui_extras, image | Shows PNG / JPEG / GIF images in the preview | MIT or Apache-2.0 |
+| rfd | The Open / Save dialogs | MIT |
+| serde, toml | Reading and writing `theme.toml` | MIT or Apache-2.0 |
+| spellbook | Spell check | MPL-2.0 |
+| winresource | Build time only: puts the icon into the .exe | MIT |
+
+The spelling dictionary (SCOWL en_US) has its own permissive license, in
+[assets/dict/license](assets/dict/license).
+
 ## Project layout
 
 ```
@@ -310,7 +364,7 @@ src/app.rs        app state, menus, layouts (Editor / Split / Preview), text siz
 src/editor.rs     the editor pane: toolbar, text box, right-click menu (+ tests)
 src/format.rs     what each toolbar button does to the text (+ tests)
 src/md_style.rs   Markdown highlighting for the editor pane (+ tests)
-src/preview.rs    the preview pane: terminal-style code blocks (+ tests)
+src/preview.rs    the preview pane: terminal-style code blocks, tables with alignment (+ tests)
 src/outline.rs    the Outline panel: the document's headings (+ tests)
 src/spell.rs      spell check: which words are prose, misspellings, suggestions (+ tests)
 assets/dict/      the en_US Hunspell dictionary (SCOWL) built into the .exe, + its license
@@ -364,7 +418,13 @@ Already working in the preview: tables, task lists (`- [ ]` / `- [x]`) and ~~str
 
 ### Planned
 
-**Next:** nothing scheduled yet - ideas welcome.
+**Next (built, not yet released):** Table > Align column (left / center / right, drawn
+in the preview too), and Table > From selection keeps a quoted CSV cell with a comma in it
+as one cell.
+
+**Ideas:** smart paste (a pasted config or `show` output lands in a tagged code block),
+` ```diff ` blocks (`+` lines green, `-` lines red, for `show | compare` /
+`show archive config differences` output), change-plan templates.
 
 **Not planned, but measured:** faster editing in a long file. Every keystroke
 lays the whole document out

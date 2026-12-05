@@ -472,10 +472,14 @@ impl MdReader {
             other => other,
         };
         let to_table = matches!(action, Action::TableFromSelection);
+        let align = matches!(action, Action::AlignColumn(_));
         let before = self.text.clone();
         self.refocus_selection = Some(editor::apply(&self.ctx, &mut self.text, action, self.last_selection));
         if to_table && self.text == before {
             self.status = "Table from selection: select rows copied from Excel (tabs) or a CSV file (commas) first".into();
+        }
+        if align && self.text == before {
+            self.status = "Align column: put the cursor in a table column first (or it already lines up that way)".into();
         }
         // Ask for editor focus over the next 2 frames: a menu that just
         // closed can grab focus back for one frame.

@@ -5,6 +5,8 @@
 //!   - normal Markdown  -> drawn by egui_commonmark
 //!   - ``` code blocks  -> drawn by us like a terminal window, colored with
 //!     highlight.rs for cisco/junos/bash (plain text for other languages)
+//!   - tables           -> drawn by us too, because egui_commonmark ignores
+//!     a column's alignment (`:---:` center, `---:` right)
 //!
 //! Then we draw the pieces one after another, top to bottom.
 
@@ -33,6 +35,61 @@ pub enum Segment<'a> {
         /// again before the block is drawn.
         indent: usize,
     },
+    /// A table: its lines, header row first, then the |---| row.
+    Table(&'a str),
+}
+
+/// Add a stretch of Markdown to the pieces, cutting tables out of it.
+///
+/// A table starts at a row with a | in it that has the |---| row right
+/// under it (with as many cells), at the start of the piece or after a
+/// blank line or a heading. It runs until a blank line. Anything that
+/// doesn't fit stays Markdown, for egui_commonmark to draw as before.
+fn push_markdown<'a>(segments: &mut Vec<(usize, Segment<'a>)>, start: usize, md: &'a str) {
+    use crate::format::{is_delimiter_row, table_cells};
+    let lines: Vec<(usize, &str)> = md
+        .split_inclusive('\n')
+        .scan(0, |at, line| {
+            let here = *at;
+            *at += line.len();
+            Some((here, line))
+        })
+        .collect();
+    let mut md_from = 0; // where the Markdown not yet pushed begins
+    let mut i = 0;
+    while i < lines.len() {
+        let (at, line) = lines[i];
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let after_break = i == 0 || {
+            let above = lines[i - 1].1.trim();
+            above.is_empty() || above.starts_with('#')
+        };
+        let starts_table = after_break
+            && indent <= 3
+            && line.contains('|')
+            && lines.get(i + 1).is_some_and(|(_, next)| {
+                is_delimiter_row(next) && table_cells(next).len() == table_cells(line).len()
+            });
+        if !starts_table {
+            i += 1;
+            continue;
+        }
+        // The table runs to the next blank line.
+        let mut end = i + 2;
+        while end < lines.len() && !lines[end].1.trim().is_empty() {
+            end += 1;
+        }
+        let table_end = lines.get(end).map_or(md.len(), |(at, _)| *at);
+        if md_from < at {
+            segments.push((start + md_from, Segment::Markdown(&md[md_from..at])));
+        }
+        segments.push((start + at, Segment::Table(&md[at..table_end])));
+        md_from = table_end;
+        i = end;
+    }
+    if md_from < md.len() {
+        segments.push((start + md_from, Segment::Markdown(&md[md_from..])));
+    }
 }
 
 /// How far in the text of the current list item starts, in spaces.
@@ -149,7 +206,7 @@ pub fn split(text: &str) -> Vec<(usize, Segment<'_>)> {
         list.follow(line);
         if let Some((ch, len, tag, indent)) = parse_fence(line, list.base()) {
             if md_start < line_start {
-                segments.push((md_start, Segment::Markdown(&text[md_start..line_start])));
+                push_markdown(&mut segments, md_start, &text[md_start..line_start]);
             }
             open = Some(Open {
                 tag,
@@ -176,7 +233,7 @@ pub fn split(text: &str) -> Vec<(usize, Segment<'_>)> {
             },
         ));
     } else if md_start < text.len() {
-        segments.push((md_start, Segment::Markdown(&text[md_start..])));
+        push_markdown(&mut segments, md_start, &text[md_start..]);
     }
     segments
 }
@@ -376,6 +433,7 @@ pub fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, view: Pr
                     Segment::Code { lang, tag, body, indent } => {
                         code_block(ui, body, *lang, tag, theme, *indent)
                     }
+                    Segment::Table(rows) => table(ui, rows, &defs, theme.dark),
                 });
                 let rect = drawn.response.rect;
                 map.push((source, rect.top() - top..rect.bottom() - top));
@@ -451,6 +509,124 @@ fn is_definition(line: &str) -> bool {
             !label.is_empty() && !label.contains('[') && !destination.trim().is_empty()
         }
         None => false,
+    }
+}
+
+/// Draw a table, each column lined up the way its |---| cell says:
+/// `:---` left (also the default), `:---:` center, `---:` right.
+/// Looks like egui_commonmark's own tables: a light box, striped rows,
+/// scrolls sideways if it's too wide. The header row is bold.
+fn table(ui: &mut egui::Ui, rows: &str, defs: &str, dark: bool) {
+    use crate::format::table_cells;
+    let lines: Vec<&str> = rows.lines().filter(|l| !l.trim().is_empty()).collect();
+    let Some((header, rest)) = lines.split_first() else {
+        return;
+    };
+    let delimiter = rest.first().copied().unwrap_or("");
+    let aligns: Vec<egui::Align> = table_cells(delimiter)
+        .iter()
+        .map(|c| {
+            let cell = delimiter[c.clone()].trim();
+            match (cell.starts_with(':'), cell.ends_with(':')) {
+                (true, true) => egui::Align::Center,
+                (false, true) => egui::Align::Max, // right
+                _ => egui::Align::Min,             // left
+            }
+        })
+        .collect();
+    let columns = aligns.len();
+    let id = ui.scope_id().with("table");
+    ui.add_space(4.0);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        egui::ScrollArea::horizontal().id_salt(id.with("scroll")).show(ui, |ui| {
+            egui::Grid::new(id).striped(true).show(ui, |ui| {
+                let body = rest.iter().skip(1);
+                for (r, row) in std::iter::once(header).chain(body).enumerate() {
+                    let cells = table_cells(row);
+                    // Short rows are filled out, long ones cut, as in GitHub.
+                    for (c, align) in aligns.iter().enumerate().take(columns) {
+                        let cell = cells.get(c).map_or("", |range| row[range.clone()].trim());
+                        ui.with_layout(egui::Layout::top_down(*align), |ui| {
+                            table_cell(ui, cell, defs, r == 0, dark);
+                        });
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    });
+    ui.add_space(4.0);
+}
+
+/// One table cell: its inline Markdown (**bold**, *italic*, `code`,
+/// ~~strike~~, links) as one label, so the column can line it up. A cell
+/// with a link opens it when clicked.
+fn table_cell(ui: &mut egui::Ui, cell: &str, defs: &str, header: bool, dark: bool) {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let code = egui::TextStyle::Monospace.resolve(ui.style());
+    let text_color = ui.visuals().widgets.noninteractive.fg_stroke.color;
+    let link_color = ui.visuals().hyperlink_color;
+    let code_bg = if dark { egui::Color32::from_gray(45) } else { egui::Color32::from_gray(225) };
+    // What the text is right now, as the events go by.
+    let (mut strong, mut italic, mut strike) = (header as u32, 0u32, 0u32);
+    let mut link: Option<String> = None;
+    let mut first_link: Option<String> = None;
+    let mut job = LayoutJob::default();
+    // The link definitions go along so [text][ref] works in a cell too.
+    let source = format!("{cell}\n\n{defs}");
+    for event in Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH) {
+        let add = |job: &mut LayoutJob, text: &str, is_code: bool| {
+            let mut format = TextFormat::simple(if is_code { code.clone() } else { body.clone() }, text_color);
+            if strong > 0 {
+                // egui has no bold font: a brighter color stands in, as in egui_commonmark.
+                format.color = ui.visuals().strong_text_color();
+            }
+            format.italics = italic > 0;
+            if strike > 0 {
+                format.strikethrough = egui::Stroke::new(1.0, format.color);
+            }
+            if is_code {
+                format.background = code_bg;
+            }
+            if link.is_some() {
+                format.color = link_color;
+                format.underline = egui::Stroke::new(1.0, link_color);
+            }
+            job.append(text, 0.0, format);
+        };
+        match event {
+            Event::Start(Tag::Strong) => strong += 1,
+            Event::End(TagEnd::Strong) => strong = strong.saturating_sub(1),
+            Event::Start(Tag::Emphasis) => italic += 1,
+            Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
+            Event::Start(Tag::Strikethrough) => strike += 1,
+            Event::End(TagEnd::Strikethrough) => strike = strike.saturating_sub(1),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                first_link.get_or_insert_with(|| dest_url.to_string());
+                link = Some(dest_url.to_string());
+            }
+            Event::End(TagEnd::Link) => link = None,
+            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => add(&mut job, &t, false),
+            Event::Code(t) => add(&mut job, &t, true),
+            Event::SoftBreak | Event::HardBreak => add(&mut job, " ", false),
+            _ => {} // paragraphs, image tags (their alt text comes as Text)
+        }
+    }
+    match first_link {
+        Some(url) => {
+            let response = ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend).sense(egui::Sense::click())).on_hover_text(&url);
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if response.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
+        None => {
+            // One line per cell, like egui_commonmark: a wide table scrolls sideways.
+            ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+        }
     }
 }
 
@@ -572,7 +748,7 @@ mod tests {
             .into_iter()
             .filter_map(|s| match s {
                 Segment::Code { tag, indent, .. } => Some((tag, indent)),
-                Segment::Markdown(_) => None,
+                Segment::Markdown(_) | Segment::Table(_) => None,
             })
             .collect()
     }
@@ -688,6 +864,21 @@ mod tests {
     #[test]
     fn empty_document() {
         assert!(split("").is_empty());
+    }
+    #[test]
+    fn tables_are_their_own_pieces() {
+        let doc = "Intro\n\n| a | b |\n|:---|---:|\n| 1 | 2 |\n\nAfter\n";
+        assert_eq!(
+            parts(doc),
+            vec![
+                Segment::Markdown("Intro\n\n"),
+                Segment::Table("| a | b |\n|:---|---:|\n| 1 | 2 |\n"),
+                Segment::Markdown("\nAfter\n"),
+            ]
+        );
+        // A | in a sentence, or a table glued to a paragraph, stays Markdown.
+        assert_eq!(parts("a | b\nnot a table\n"), vec![Segment::Markdown("a | b\nnot a table\n")]);
+        assert_eq!(parts("text\n| a |\n|---|\n"), vec![Segment::Markdown("text\n| a |\n|---|\n")]);
     }
 }
 

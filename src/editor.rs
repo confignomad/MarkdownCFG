@@ -37,6 +37,7 @@ pub enum Action {
     Checklist,
     Table(&'static str), // insert this table template
     TableFromSelection,    // selected Excel / CSV rows -> table
+    AlignColumn(format::Align), // line up the table column the cursor is in
     Quote,
     Callout(&'static str), // "NOTE", "TIP", "IMPORTANT", "WARNING" or "CAUTION"
     Link,
@@ -154,9 +155,25 @@ pub fn toolbar(ui: &mut egui::Ui) -> Option<Action> {
             {
                 action = Some(Action::TableFromSelection);
             }
+            ui.separator();
+            // Line up the column the cursor is in. Changes that column's part
+            // of the |---| row; the preview shows it straight away.
+            ui.menu_button("Align column", |ui| {
+                for (label, align) in [
+                    ("Left", format::Align::Left),
+                    ("Center", format::Align::Center),
+                    ("Right", format::Align::Right),
+                ] {
+                    if ui.button(label).clicked() {
+                        action = Some(Action::AlignColumn(align));
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Put the cursor in a column (any row) - or select the whole table, or several columns - then pick how it lines up");
         })
         .response
-        .on_hover_text("Insert a table");
+        .on_hover_text("Insert a table, or line up a column");
         // Quote and the GitHub-style callout boxes share one menu.
         ui.menu_button("Quote", |ui| {
             if ui.button("Quote  >").on_hover_text("Click again to remove").clicked() {
@@ -1120,6 +1137,7 @@ pub fn apply(
         Action::Checklist => format::checklist(text, sel),
         Action::Table(template) => format::insert_block(text, sel, template),
         Action::TableFromSelection => format::table_from_selection(text, sel),
+        Action::AlignColumn(align) => format::align_column(text, sel, align),
         Action::Quote => format::quote(text, sel),
         Action::Callout(kind) => format::callout(text, sel, kind),
         Action::Link => format::link(text, sel),

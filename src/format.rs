@@ -154,11 +154,11 @@ pub fn table_from_selection(text: &str, sel: Range<usize>) -> Edit {
     } else {
         return unchanged;
     };
-    // Each cell: trimmed, CSV quotes removed, and any | escaped so it
-    // doesn't start a new column.
+    // Each cell: split the CSV way (a quoted cell can hold a comma),
+    // trimmed, and any | escaped so it doesn't start a new column.
     let cells: Vec<Vec<String>> = rows
         .iter()
-        .map(|r| r.split(sep).map(|c| c.trim().trim_matches('"').replace('|', "\\|")).collect())
+        .map(|r| split_row(r, sep).iter().map(|c| c.trim().replace('|', "\\|")).collect())
         .collect();
     let cols = cells.iter().map(Vec::len).max().unwrap_or(0);
     let line = |row: &Vec<String>| {
@@ -174,6 +174,153 @@ pub fn table_from_selection(text: &str, sel: Range<usize>) -> Edit {
     let out = format!("{}{block}{}", &text[..start], &text[end..]);
     let cursor = start + block.len();
     Edit { text: out, selection: cursor..cursor }
+}
+
+/// How a table column lines up (Table > Align column).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// Split a Markdown table row into its cells, without the outer pipes.
+/// An escaped pipe (\|) stays inside its cell. Also returns where each
+/// cell starts and ends in the line, in bytes.
+pub fn table_cells(line: &str) -> Vec<Range<usize>> {
+    let line = line.trim_end_matches(['\n', '\r']);
+    let b = line.as_bytes();
+    let mut pipes: Vec<usize> = (0..b.len()).filter(|&i| b[i] == b'|' && (i == 0 || b[i - 1] != b'\\')).collect();
+    let first = line.len() - line.trim_start().len();
+    let last = line.trim_end().len();
+    // A leading / trailing pipe only closes the row: it doesn't start a cell.
+    let lead = pipes.first() == Some(&first);
+    let trail = last > first && pipes.last() == Some(&(last - 1)) && !(lead && pipes.len() == 1);
+    let start = if lead { pipes.remove(0) + 1 } else { first };
+    let end = if trail { pipes.pop().unwrap_or(last) } else { last };
+    let mut cells = Vec::new();
+    let mut at = start;
+    for p in pipes.into_iter().filter(|&p| p >= start && p < end) {
+        cells.push(at..p);
+        at = p + 1;
+    }
+    cells.push(at..end.max(at));
+    cells
+}
+
+/// Is this the row under a table's header: |---|:---:|---:| ?
+pub fn is_delimiter_row(line: &str) -> bool {
+    line.contains('-')
+        && table_cells(line).iter().all(|c| {
+            let cell = line[c.clone()].trim();
+            let dashes = cell.trim_start_matches(':').trim_end_matches(':');
+            !dashes.is_empty() && dashes.chars().all(|ch| ch == '-')
+        })
+}
+
+/// Table > Align column: line up the column the cursor is in - or every
+/// column the selection covers - by changing its part of the |---| row
+/// (`:---` left, `:---:` center, `---:` right). Not in a table: the text
+/// is left as it is.
+pub fn align_column(text: &str, sel: Range<usize>, align: Align) -> Edit {
+    let unchanged = Edit { text: text.to_string(), selection: sel.clone() };
+    // The lines of the text, with where each starts.
+    let mut lines = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        lines.push((at, line));
+        at += line.len();
+    }
+    let Some(here) = lines.iter().rposition(|(start, _)| *start <= sel.start) else {
+        return unchanged;
+    };
+    // Walk up to the table's first row (rows aren't blank and have a |).
+    let in_table = |i: usize| lines.get(i).is_some_and(|(_, l)| !l.trim().is_empty() && l.contains('|'));
+    if !in_table(here) {
+        return unchanged;
+    }
+    let mut top = here;
+    while top > 0 && in_table(top - 1) {
+        top -= 1;
+    }
+    let Some(&(delim_start, delim)) = lines.get(top + 1).filter(|(_, l)| is_delimiter_row(l)) else {
+        return unchanged;
+    };
+    // Which columns: the one the cursor is in, or every column the
+    // selection covers - all of them when it runs over more than one row.
+    let column_at = |pos: usize, i: usize| {
+        let (line_start, line) = lines[i];
+        table_cells(line).iter().filter(|c| c.end < pos - line_start).count()
+    };
+    let cells = table_cells(delim);
+    let last_col = cells.len() - 1;
+    // The line the selection ends on (a selection ending just after a line
+    // break ends on the line before).
+    let end_pos = if sel.end > sel.start { sel.end - 1 } else { sel.end };
+    let end_line = lines.iter().rposition(|(start, _)| *start <= end_pos).unwrap_or(here);
+    let columns = if end_line != here {
+        0..=last_col
+    } else {
+        column_at(sel.start, here).min(last_col)..=column_at(sel.end, here).min(last_col)
+    };
+
+    // Build the new |---| row: only the dashes of the chosen columns
+    // change, spaces around them (`| --- |`) stay.
+    let delim_line = delim.trim_end_matches(['\n', '\r']);
+    let mut row = String::new();
+    let mut from = 0;
+    for (col, cell) in cells.iter().enumerate() {
+        if !columns.contains(&col) {
+            continue;
+        }
+        let raw = &delim_line[cell.clone()];
+        let lead = raw.len() - raw.trim_start().len();
+        let dash = "-".repeat(raw.trim().trim_matches(':').len().max(3));
+        row.push_str(&delim_line[from..cell.start + lead]);
+        row.push_str(&match align {
+            Align::Left => format!(":{dash}"),
+            Align::Center => format!(":{dash}:"),
+            Align::Right => format!("{dash}:"),
+        });
+        from = cell.start + raw.trim_end().len();
+    }
+    row.push_str(&delim_line[from..]);
+    let old_end = delim_start + delim_line.len();
+    let out = format!("{}{row}{}", &text[..delim_start], &text[old_end..]);
+    // Anything after the |---| row moves by how much it grew.
+    let new_end = delim_start + row.len();
+    let moved = |p: usize| if p >= old_end { p + new_end - old_end } else { p.min(new_end) };
+    Edit { text: out, selection: moved(sel.start)..moved(sel.end) }
+}
+
+/// Split one row of CSV (or tab-separated) text into cells.
+///
+/// A cell in "double quotes" can hold the separator - "Preferred contact,
+/// email" is one cell - and "" inside quotes is a literal quote. The quotes
+/// around a cell are dropped.
+fn split_row(row: &str, sep: char) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false; // inside "..." right now
+    let mut chars = row.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cell.push('"'); // "" = one quote
+                chars.next();
+            }
+            '"' if quoted => quoted = false,
+            // A quote opens a quoted cell only at the start of the cell.
+            '"' if cell.trim().is_empty() => {
+                cell.clear();
+                quoted = true;
+            }
+            c if c == sep && !quoted => cells.push(std::mem::take(&mut cell)),
+            c => cell.push(c),
+        }
+    }
+    cells.push(cell);
+    cells
 }
 
 /// The ``` button.
@@ -900,5 +1047,55 @@ mod tests {
         assert_eq!(clear_format("```bash\nls\n", 9..9).text, "ls\n");
         // Outside a block, Clear still clears inline marks.
         assert_eq!(clear_format("**bold**", 2..6).text, "bold");
+    }
+
+    #[test]
+    fn table_from_csv_keeps_quoted_commas_in_one_cell() {
+        let csv = "id,full_name,notes\n102,Bob Jones,\"Preferred contact, email\"\n103,\"Say \"\"hi\"\"\",VIP member\n";
+        let out = table_from_selection(csv, 0..csv.len());
+        assert_eq!(
+            out.text,
+            "| id | full_name | notes |\n|---|---|---|\n| 102 | Bob Jones | Preferred contact, email |\n| 103 | Say \"hi\" | VIP member |\n"
+        );
+    }
+
+    #[test]
+    fn align_the_column_the_cursor_is_in() {
+        let t = "| id | name | balance |\n|---|---|---|\n| 1 | Alice | 10.50 |\n";
+        let in_balance = t.find("10.50").unwrap();
+        assert_eq!(
+            align_column(t, in_balance..in_balance, Align::Right).text,
+            "| id | name | balance |\n|---|---|---:|\n| 1 | Alice | 10.50 |\n"
+        );
+        let in_name = t.find("name").unwrap();
+        let out = align_column(t, in_name..in_name, Align::Center);
+        assert_eq!(out.text, "| id | name | balance |\n|---|:---:|---|\n| 1 | Alice | 10.50 |\n");
+        // Again with Left: replaces the old alignment, keeps the dashes.
+        let out = align_column(&out.text, in_name..in_name, Align::Left);
+        assert_eq!(out.text, "| id | name | balance |\n|---|:---|---|\n| 1 | Alice | 10.50 |\n");
+        // The cursor stays on the same text.
+        let out = align_column(t, in_balance..in_balance + 5, Align::Center);
+        assert_eq!(&out.text[out.selection], "10.50");
+        // Not in a table: nothing changes.
+        assert_eq!(align_column("plain text\n", 2..2, Align::Right).text, "plain text\n");
+        // No outer pipes, and an escaped pipe inside a cell.
+        let t = "a | b \\| c\n--- | ---\nx | y\n";
+        let y = t.find('y').unwrap();
+        assert_eq!(align_column(t, y..y, Align::Right).text, "a | b \\| c\n--- | ---:\nx | y\n");
+    }
+
+    #[test]
+    fn align_every_column_the_selection_covers() {
+        let t = "| id | name | balance |\n|---|---|---|\n| 1 | Alice | 10.50 |\n";
+        // The whole table selected: every column.
+        let out = align_column(t, 0..t.len(), Align::Center);
+        assert_eq!(out.text, "| id | name | balance |\n|:---:|:---:|:---:|\n| 1 | Alice | 10.50 |\n");
+        assert_eq!(out.selection, 0..out.text.len(), "still all selected");
+        // Part of one row, from "name" to "balance": those two only.
+        let (a, b) = (t.find("name").unwrap(), t.find("balance").unwrap() + 3);
+        assert_eq!(
+            align_column(t, a..b, Align::Right).text,
+            "| id | name | balance |\n|---|---:|---:|\n| 1 | Alice | 10.50 |\n"
+        );
     }
 }

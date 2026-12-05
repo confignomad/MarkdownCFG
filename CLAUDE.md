@@ -13,8 +13,8 @@ live preview on the right, highlighting for ` ```cisco `, ` ```junos ` and ` ```
   Formerly "md-reader" (settings are copied over from the old name on first run).
 
 - **Stack:** Rust (edition 2024), egui/eframe 0.37 with the `glow` renderer,
-  egui_commonmark, rfd, serde + toml, image, spellbook (MPL-2.0, spell check - file-level
-  copyleft, use it unchanged); build-only: winresource (MIT, Windows)
+  egui_commonmark, pulldown-cmark (its parser, for table cells), rfd, serde + toml, image,
+  spellbook (MPL-2.0, spell check - file-level copyleft, use it unchanged); build-only: winresource (MIT, Windows)
 - **Targets:** Windows and Linux (macOS low priority)
 - **Goals:** small .exe, low RAM, fast startup, few dependencies. Ron is learning
   Rust: comment the code so it can be followed line by line.
@@ -91,6 +91,15 @@ not import `vcruntime140.dll` or the Universal CRT DLLs. A RUSTFLAGS env var ove
 - Document map (`editor::document_map`): rows come from the galley (`map_rows`, built
   with the cached galley), so the map lines up with wrapping and heading sizes. A click
   sets `look.map_jump`, applied as the scroll offset next frame.
+- Tables: egui_commonmark ignores column alignment, so `preview::push_markdown` cuts
+  tables out of Markdown pieces (`Segment::Table`, header + |---| row after a blank line or
+  heading, up to the next blank line) and `preview::table` draws them in a Grid, each cell
+  in an aligned layout, inline Markdown via pulldown-cmark (`table_cell`, one Label per
+  cell so it can be aligned). Table > Align column = `format::align_column` (changes only
+  that column's |---| cell). CSV cells are split by `format::split_row` (quotes, "").
+- README "What Markdown CFG writes, and where" + "Why TOML?" + the dependency table: Ron
+  wants full transparency (MIT spirit). Keep them true when files, folders or
+  dependencies change.
 - Every fenced block is drawn as a terminal block; the known languages get colors,
   other languages plain text. The editor paints its own background + code bands into
   a reserved shape slot under the TextEdit (`editor::code_bands`).
